@@ -118,29 +118,39 @@ function initializeSessions(): Promise<void> {
             ses.setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36');
           }
 
-          // Block ad and tracking network requests to save RAM and CPU
-          const adPatterns = [
-            'an.yandex.ru',
-            'yandex.ru/ads',
-            'direct.yandex',
-            'pagead2.googlesyndication.com',
-            'googleads.g.doubleclick.net',
-            'pubads.g.doubleclick.net',
-            'adservice.google',
-            'mail.ru/ads',
-            'mc.yandex.ru',
-            'google-analytics.com'
-          ];
+          // Yandex extension is a lightweight ad-block fallback; the webview preload
+          // owns theme synchronization and the primary DOM-level filtering.
+          if (domain.includes('yandex')) {
+            const extPath = app.isPackaged
+              ? join(process.resourcesPath, 'yandex-extension')
+              : join(app.getAppPath(), 'build/yandex-extension');
+            ses.loadExtension(extPath)
+              .then(() => {
+                console.log(`🧩 Yandex Optimizer extension loaded for ${account.displayName}`);
+              })
+              .catch((error: unknown) => {
+                const message = error instanceof Error ? error.message : String(error);
+                console.warn(`Failed to load Yandex extension for ${account.displayName}:`, message);
+              });
+          }
+
+          // ── Network ad/tracker blocking ──
           ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
-            const shouldBlock = adPatterns.some(pattern => details.url.includes(pattern));
-            if (shouldBlock) {
-              callback({ cancel: true });
-            } else {
-              callback({});
-            }
+            const blocked = [
+              'an.yandex.ru','yandex.ru/ads','direct.yandex','yabs.yandex.ru',
+              'awaps.yandex.ru','yandex.ru/chat','yandex.ru/clck','clck.yandex.ru',
+              'mc.yandex.ru','bs.yandex.ru','share.yandex.ru','csp.yandex.net',
+              'surveys.yandex.ru','static-mon.yandex.net',
+              'user-id-frontend.s3.yandex.net','avatars.mds.yandex.net/get-direct',
+              'avatars.mds.yandex.net/get-adfox','yandex.ru/internet/',
+              'yastatic.net/ads/','yastatic.net/s3/ads/',
+              'pagead2.googlesyndication.com','googleads.g.doubleclick.net',
+              'pubads.g.doubleclick.net','adservice.google',
+              'google-analytics.com','googletagmanager.com',
+              'mail.ru/ads','rs.mail.ru','top-fwz1.mail.ru',
+            ];
+            callback({ cancel: blocked.some(p => details.url.includes(p)) });
           });
-          
-          // Set additional browser-like headers
           ses.webRequest.onBeforeSendHeaders((details, callback) => {
             const isPublicMail = 
               domain.includes('google.com') || 
@@ -555,7 +565,8 @@ ipcMain.handle('accounts:add', (_, account: AccountMeta) => {
   }
   const newAccount = accountStore.addAccount(account);
   updateTrayMenu();
-  const { password, ...safeAccount } = newAccount;
+  const safeAccount = { ...newAccount };
+  delete safeAccount.password;
   return safeAccount;
 });
 

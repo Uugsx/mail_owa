@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AccountMeta } from '../../main/types';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { useTheme } from './ThemeProvider';
+import { isYandexUrl, YANDEX_ADBLOCK_CSS } from '../../shared/yandex';
 
 // Cache Dark Reader source code (loaded once from main process)
 let darkReaderSourceCache: string | null = null;
@@ -26,36 +27,30 @@ async function getDarkReaderSource(): Promise<string | null> {
   return darkReaderLoading;
 }
 
-// Dark Mode: inject Dark Reader into webview via executeJavaScript (bypasses CSP)
 const applyDarkThemeToWebview = async (webview: Electron.WebviewTag, dark: boolean, active: boolean) => {
   try {
-    if (dark && active) {
-      const source = await getDarkReaderSource();
-      if (!source) {
-        console.warn('Dark Reader source not available');
-        return;
+    const url = webview.getURL();
+
+    if (isYandexUrl(url)) {
+      await webview.insertCSS(YANDEX_ADBLOCK_CSS).catch((error) => {
+        console.warn('Failed to inject Yandex ad-block stylesheet:', error);
+      });
+      webview.send?.('set-yandex-dark-mode', dark);
+      return;
+    }
+
+    if (!isYandexUrl(url)) {
+      if (dark && active) {
+        const src = await getDarkReaderSource();
+        if (!src) return;
+        await webview.executeJavaScript(src).catch(() => {});
+        await webview.executeJavaScript("if(typeof DarkReader!=='undefined')DarkReader.enable({brightness:100,contrast:90,sepia:10})").catch(() => {});
+      } else {
+        await webview.executeJavaScript("if(typeof DarkReader!=='undefined')DarkReader.disable()").catch(() => {});
       }
-      // Step 1: Inject the library (346KB) - executeJavaScript runs in page context, bypassing CSP
-      await webview.executeJavaScript(source).catch(() => {});
-      // Step 2: Enable Dark Reader
-      await webview.executeJavaScript(`
-        if (typeof DarkReader !== 'undefined') {
-          DarkReader.enable({ brightness: 100, contrast: 90, sepia: 10 });
-          console.log('🌙 Dark Reader enabled via executeJavaScript');
-        } else {
-          console.warn('DarkReader not found after injection');
-        }
-      `).catch(() => {});
-    } else {
-      await webview.executeJavaScript(`
-        if (typeof DarkReader !== 'undefined') {
-          DarkReader.disable();
-          console.log('☀️ Dark Reader disabled');
-        }
-      `).catch(() => {});
     }
   } catch (e) {
-    console.warn('Failed to apply dark theme to webview:', e);
+    console.warn('Failed to apply dark theme:', e);
   }
 };
 
@@ -120,6 +115,13 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
       // Inject dark theme if active
       applyDarkThemeToWebview(webview, isDark, isActive);
+      // Yandex ad blocking is independent from the selected application theme.
+      if (isYandexUrl(account.loginUrl)) {
+        webview.insertCSS(YANDEX_ADBLOCK_CSS).catch((error) => {
+          console.warn('Failed to inject Yandex ad-block stylesheet on DOM ready:', error);
+        });
+        webview.send?.('set-yandex-dark-mode', isDark);
+      }
             // Execute initialization script to set OWA-specific flags and pass accountId
       webview.executeJavaScript(`
         try {
@@ -168,6 +170,11 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
     const handleDidNavigate = (event: any) => {
       console.log(`Webview navigated to: ${event.url} for account: ${account.displayName}`);
+      if (isYandexUrl(event.url)) {
+        webview.insertCSS(YANDEX_ADBLOCK_CSS).catch((error) => {
+          console.warn('Failed to inject Yandex ad-block stylesheet after navigation:', error);
+        });
+      }
     };
 
     // Fallback: derive unread from window title like "(3) Outlook"
@@ -310,8 +317,12 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
   useEffect(() => {
     if (webviewEl && isReady) {
       applyDarkThemeToWebview(webviewEl, isDark, isActive);
+      if (isYandexUrl(account.loginUrl)) {
+        webviewEl.insertCSS(YANDEX_ADBLOCK_CSS).catch(() => {});
+        webviewEl.send?.('set-yandex-dark-mode', isDark);
+      }
     }
-  }, [webviewEl, isReady, isDark, isActive]);
+  }, [webviewEl, isReady, isDark, isActive, account.loginUrl]);
 
   // Sync active state with the webview guest
   useEffect(() => {

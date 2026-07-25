@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Yandex Mail Optimizer",
+  "version": "1.1",
+  "description": "Low-overhead ad blocking for Yandex Mail in OWA Accounts",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.yandex.ru/*",
+        "*://*.yandex.com/*",
+        "*://*.yandex.by/*",
+        "*://*.yandex.kz/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "host_permissions": [
+    "*://*.yandex.ru/*",
+    "*://*.yandex.com/*"
+  ]
+}

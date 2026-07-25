@@ -1,4 +1,12 @@
 import { ipcRenderer, webFrame } from 'electron';
+import {
+  isYandexUrl,
+  YANDEX_ADBLOCK_CSS,
+  YANDEX_ADBLOCK_STYLE_ID,
+  YANDEX_AD_MARKER_ATTRIBUTE,
+  YANDEX_DARK_STYLE_ID,
+  YANDEX_DARK_THEME_CSS,
+} from '../shared/yandex';
 
 if (typeof window !== 'undefined' && window.self === window.top) {
   runPreload();
@@ -9,6 +17,195 @@ function runPreload() {
 
 let isTabActive = false;
 let cpuStyleElement: HTMLStyleElement | null = null;
+let yandexDarkMode = false;
+let yandexUpdateFrame: number | null = null;
+let yandexAdObserver: MutationObserver | null = null;
+let yandexHtmlThemeObserver: MutationObserver | null = null;
+let yandexBodyThemeObserver: MutationObserver | null = null;
+
+const YANDEX_HTML_DARK_CLASSES = [
+  'theme_dark',
+  'theme-general-darkflow',
+  'with-dark-page',
+  'with-dark-aside',
+  'with-dark-content',
+] as const;
+
+const YANDEX_BODY_DARK_CLASSES = [
+  'theme_dark',
+  'Orb-Theme_orb-dark',
+  'Orb-Theme_theme_dark',
+  'Theme_root_ps-superdark-transparent',
+  'Theme_color_ps-superdark-transparent',
+] as const;
+
+const YANDEX_HTML_LIGHT_CLASSES = ['theme-general-default'] as const;
+const YANDEX_BODY_LIGHT_CLASSES = [
+  'Orb-Theme_orb-light',
+  'Orb-Theme_theme_light',
+  'Theme_root_ps-light-transparent',
+  'Theme_color_ps-light-transparent',
+] as const;
+
+const YANDEX_THEME_CLASS_PAIRS = [
+  ['Orb-Theme_orb-light', 'Orb-Theme_orb-dark'],
+  ['Orb-Theme_theme_light', 'Orb-Theme_theme_dark'],
+  ['Theme_root_ps-light', 'Theme_root_ps-superdark'],
+  ['Theme_color_ps-light', 'Theme_color_ps-superdark'],
+  ['Theme_root_ps-light-transparent', 'Theme_root_ps-superdark-transparent'],
+  ['Theme_color_ps-light-transparent', 'Theme_color_ps-superdark-transparent'],
+] as const;
+
+function isYandexMailPage(): boolean {
+  return isYandexUrl(window.location.href) && /^mail\.yandex\./i.test(window.location.hostname);
+}
+
+function setClassGroup(
+  element: Element,
+  classes: readonly string[],
+  enabled: boolean,
+): void {
+  for (const className of classes) {
+    element.classList.toggle(className, enabled);
+  }
+}
+
+function syncYandexNestedTheme(): void {
+  const selector = YANDEX_THEME_CLASS_PAIRS
+    .flatMap(([lightClass, darkClass]) => [`.${lightClass}`, `.${darkClass}`])
+    .join(',');
+
+  for (const element of Array.from(document.querySelectorAll(selector))) {
+    for (const [lightClass, darkClass] of YANDEX_THEME_CLASS_PAIRS) {
+      const sourceClass = yandexDarkMode ? lightClass : darkClass;
+      const targetClass = yandexDarkMode ? darkClass : lightClass;
+      if (element.classList.contains(sourceClass)) {
+        element.classList.replace(sourceClass, targetClass);
+      }
+    }
+  }
+}
+
+function ensureYandexStyle(id: string, css: string): HTMLStyleElement | null {
+  if (!document.documentElement) return null;
+
+  let style = document.getElementById(id) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = id;
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
+  } else if (style.textContent !== css) {
+    style.textContent = css;
+  }
+  return style;
+}
+
+function markYandexAdContainers(): void {
+  if (!isYandexMailPage()) return;
+
+  const currentRightColumn = document.querySelector(
+    '[data-testid="page-layout_right-column_container_v1"]',
+  );
+  currentRightColumn?.setAttribute(YANDEX_AD_MARKER_ATTRIBUTE, 'true');
+
+  const currentHeaderPortal = document.querySelector(
+    '#js-mail-layout-content-header-v1 > [class$="-portal"]',
+  );
+  currentHeaderPortal?.setAttribute(YANDEX_AD_MARKER_ATTRIBUTE, 'true');
+
+  const disableAdsButton = Array.from(document.querySelectorAll('a, button')).find(
+    (element) => (element.textContent || '').trim() === 'Отключить рекламу',
+  );
+  const fallbackRightColumn = disableAdsButton?.closest(
+    '[data-testid="page-layout_right-column_container_v1"]',
+  );
+  fallbackRightColumn?.setAttribute(YANDEX_AD_MARKER_ATTRIBUTE, 'true');
+}
+
+function applyYandexTheme(): void {
+  if (!isYandexMailPage() || !document.documentElement) return;
+
+  const html = document.documentElement;
+  const body = document.body;
+
+  html.classList.add('theme-general');
+  setClassGroup(html, YANDEX_HTML_DARK_CLASSES, yandexDarkMode);
+  setClassGroup(html, YANDEX_HTML_LIGHT_CLASSES, !yandexDarkMode);
+
+  if (body) {
+    body.classList.add('Orb-Theme', 'Theme');
+    setClassGroup(body, YANDEX_BODY_DARK_CLASSES, yandexDarkMode);
+    setClassGroup(body, YANDEX_BODY_LIGHT_CLASSES, !yandexDarkMode);
+  }
+
+  syncYandexNestedTheme();
+
+  if (yandexDarkMode) {
+    ensureYandexStyle(YANDEX_DARK_STYLE_ID, YANDEX_DARK_THEME_CSS);
+  } else {
+    document.getElementById(YANDEX_DARK_STYLE_ID)?.remove();
+  }
+}
+
+function applyYandexEnhancements(): void {
+  if (!isYandexMailPage()) return;
+  ensureYandexStyle(YANDEX_ADBLOCK_STYLE_ID, YANDEX_ADBLOCK_CSS);
+  markYandexAdContainers();
+  applyYandexTheme();
+}
+
+function scheduleYandexEnhancements(): void {
+  if (!isYandexMailPage() || yandexUpdateFrame !== null) return;
+  yandexUpdateFrame = window.requestAnimationFrame(() => {
+    yandexUpdateFrame = null;
+    applyYandexEnhancements();
+  });
+}
+
+function observeYandexMail(): void {
+  if (!isYandexMailPage() || yandexAdObserver || !document.documentElement) return;
+
+  applyYandexEnhancements();
+
+  yandexAdObserver = new MutationObserver((mutations) => {
+    const hasAddedContent = mutations.some(
+      (mutation) => mutation.type === 'childList' && mutation.addedNodes.length > 0,
+    );
+    if (hasAddedContent || !document.getElementById(YANDEX_ADBLOCK_STYLE_ID)) {
+      scheduleYandexEnhancements();
+    }
+  });
+  yandexAdObserver.observe(document.documentElement, { childList: true, subtree: true });
+
+  yandexHtmlThemeObserver = new MutationObserver(scheduleYandexEnhancements);
+  yandexHtmlThemeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class'],
+  });
+
+  if (document.body) {
+    yandexBodyThemeObserver = new MutationObserver(scheduleYandexEnhancements);
+    yandexBodyThemeObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+  }
+}
+
+function stopObservingYandexMail(): void {
+  yandexAdObserver?.disconnect();
+  yandexHtmlThemeObserver?.disconnect();
+  yandexBodyThemeObserver?.disconnect();
+  yandexAdObserver = null;
+  yandexHtmlThemeObserver = null;
+  yandexBodyThemeObserver = null;
+
+  if (yandexUpdateFrame !== null) {
+    window.cancelAnimationFrame(yandexUpdateFrame);
+    yandexUpdateFrame = null;
+  }
+}
 
 function applyCpuOptimization(active: boolean) {
   try {
@@ -153,6 +350,7 @@ const mainWorldCode = `
         try { _origRaf.call(window, entry.callback); } catch (e) {}
       });
     }
+
   })();
 `;
 
@@ -172,6 +370,11 @@ ipcRenderer.on('set-active', (_event, active: boolean) => {
   } catch (err) {
     console.warn('Failed to send set-active message to main world:', err);
   }
+});
+
+ipcRenderer.on('set-yandex-dark-mode', (_event, dark: boolean) => {
+  yandexDarkMode = Boolean(dark);
+  scheduleYandexEnhancements();
 });
 
 // Receive accountId from host renderer and expose it for message posts
@@ -269,109 +472,149 @@ function detectUnreadCount(): void {
       }
     }
 
-    // 2. Strict Inbox-only DOM search — finds the EXACT "Входящие"/"Inbox" folder,
-    //    extracts its unread badge, and stops. Never aggregates across subfolders.
-    if (!hasValidSource) {
+  // 2. Prioritized badge selectors — run BEFORE DOM search.
+  //    These target ONLY unread-count badges and will never pick up total message counts.
+  if (!hasValidSource) {
+    const badgeSelectors = [
+      '.mail-NestedList-Item-Info-Badge',        // Yandex unread badge
+      '[data-testid="unread-count"]',
+      '.unread-count',
+      '.bsU',                                     // Gmail Inbox unread badge
+      '[href="#inbox"] .mail-NestedList-Item-Info-Badge',
+      '[data-key="box=inbox"] .mail-NestedList-Item-Info-Badge',
+      '[data-title="Входящие"] .mail-NestedList-Item-Info-Badge',
+    ];
+
+    for (const selector of badgeSelectors) {
       try {
-        const candidates = document.querySelectorAll('[role="treeitem"], span, a, div, li');
-        for (let i = 0; i < candidates.length; i++) {
-          const el = candidates[i] as HTMLElement;
-          if (!el || (el.offsetParent === null && el.clientHeight === 0 && el.clientWidth === 0)) continue;
+        const el = document.querySelector(selector) as HTMLElement | null;
+        if (!el || el.offsetParent === null) continue;
+        const badgeText = (el.textContent || el.getAttribute('aria-label') || '').trim();
+        // Skip badges whose text contains total-count keywords (e.g. "216 писем")
+        if (/писем|messages|total|всего|letters/i.test(badgeText)) continue;
+        const num = parseInt(badgeText.replace(/\D/g, ''), 10);
+        if (!isNaN(num) && num >= 0) {
+          console.log(`Found count from badge selector "${selector}": ${num}`);
+          unreadCount = num;
+          hasValidSource = true;
+          break;
+        }
+      } catch {}
+    }
+  }
 
-          const text = (el.textContent || '').trim();
-          const aria = el.getAttribute('aria-label') || '';
-          const elTitle = el.getAttribute('title') || '';
+  // 3. Strict Inbox-only DOM search — finds the EXACT "Входящие"/"Inbox" folder,
+  //    extracts its unread badge, and stops. Never aggregates across subfolders.
+  if (!hasValidSource) {
+    try {
+      const candidates = document.querySelectorAll('[role="treeitem"], span, a, div, li');
+      for (let i = 0; i < candidates.length; i++) {
+        const el = candidates[i] as HTMLElement;
+        if (!el || (el.offsetParent === null && el.clientHeight === 0 && el.clientWidth === 0)) continue;
 
-          // Exact match only — prevents subfolders like "Мониторинг ИПОЛ" from matching
-          const isInboxFolder =
-            text === 'Входящие' || text === 'Inbox' ||
-            aria === 'Входящие' || aria === 'Inbox' ||
-            elTitle === 'Входящие' || elTitle === 'Inbox';
+        const text = (el.textContent || '').trim();
+        const aria = el.getAttribute('aria-label') || '';
+        const elTitle = el.getAttribute('title') || '';
 
-          if (!isInboxFolder) continue;
+        // Strict match — text starts with "Входящие"/"Inbox" (handles Yandex "Входящие | 216 писем")
+        const isInboxFolder =
+          text === 'Входящие' || text === 'Inbox' ||
+          text.startsWith('Входящие ') || text.startsWith('Inbox ') ||
+          aria === 'Входящие' || aria === 'Inbox' ||
+          elTitle === 'Входящие' || elTitle === 'Inbox';
 
-          console.log('📬 Found Inbox folder:', el.tagName, text || aria);
-          let inboxCount: number | null = null;
+        if (!isInboxFolder) continue;
 
-          // (a) Element's own aria-label may contain the count: "Входящие, непрочитанных: 3"
-          const ariaCount = aria.match(/(?:непрочитанных?|unread)[^0-9]*(\d+)/i);
-          if (ariaCount) {
-            inboxCount = parseInt(ariaCount[1], 10);
-          }
+        console.log('📬 Found Inbox folder:', el.tagName, text || aria);
+        let inboxCount: number | null = null;
 
-          // (b) Check next siblings for a standalone number badge
-          if (inboxCount === null) {
-            let sibling = el.nextElementSibling;
-            while (sibling) {
-              const sibText = (sibling.textContent || '').trim();
-              if (/^\d{1,3}$/.test(sibText)) {
+        // (a) Element's own aria-label with "непрочитанных"/"unread" — most reliable
+        const ariaCount = aria.match(/(?:непрочитанных?|unread)[^0-9]*(\d+)/i);
+        if (ariaCount) {
+          inboxCount = parseInt(ariaCount[1], 10);
+        }
+
+        // (b) Check next siblings for a standalone number badge (not "216 писем")
+        if (inboxCount === null) {
+          let sibling = el.nextElementSibling;
+          while (sibling) {
+            const sibText = (sibling.textContent || '').trim();
+            if (/^\d{1,3}$/.test(sibText) && !/писем|messages|total|всего|letters/i.test(sibText)) {
+              // Guard: if next sibling after number says "писем", this is total count — skip
+              const afterSib = sibling.nextElementSibling;
+              const afterText = afterSib ? (afterSib.textContent || '').trim() : '';
+              if (!/писем|messages|total|всего|letters/i.test(afterText)) {
                 inboxCount = parseInt(sibText, 10);
-                break;
               }
-              sibling = sibling.nextElementSibling;
+              break;
             }
+            sibling = sibling.nextElementSibling;
           }
+        }
 
-          // (c) Check parent row children for a number badge
-          if (inboxCount === null) {
-            const parent = el.parentElement;
-            if (parent) {
-              const parentAria = parent.getAttribute('aria-label') || '';
-              const parentAriaCount = parentAria.match(/(?:непрочитанных?|unread)[^0-9]*(\d+)/i);
-              if (parentAriaCount) {
-                inboxCount = parseInt(parentAriaCount[1], 10);
-              } else {
-                for (const child of Array.from(parent.children)) {
-                  if (child === el || child.contains(el)) continue;
-                  const childText = (child.textContent || '').trim();
-                  if (/^\d{1,3}$/.test(childText)) {
+        // (c) Check parent row children for a number badge
+        if (inboxCount === null) {
+          const parent = el.parentElement;
+          if (parent) {
+            const parentAria = parent.getAttribute('aria-label') || '';
+            const parentAriaCount = parentAria.match(/(?:непрочитанных?|unread)[^0-9]*(\d+)/i);
+            if (parentAriaCount) {
+              inboxCount = parseInt(parentAriaCount[1], 10);
+            } else {
+              const siblings = Array.from(parent.children);
+              for (let j = 0; j < siblings.length; j++) {
+                const child = siblings[j];
+                if (child === el || child.contains(el)) continue;
+                const childText = (child.textContent || '').trim();
+                if (/^\d{1,3}$/.test(childText) && !/писем|messages|total|всего|letters/i.test(childText)) {
+                  // Guard: if next child says "писем", this is total count — skip
+                  const nextChild = siblings[j + 1];
+                  const nextText = nextChild ? (nextChild.textContent || '').trim() : '';
+                  if (!/писем|messages|total|всего|letters/i.test(nextText)) {
                     inboxCount = parseInt(childText, 10);
-                    break;
                   }
+                  break;
                 }
               }
             }
           }
-
-          if (inboxCount !== null) {
-            unreadCount = Math.max(0, inboxCount);
-          } else {
-            unreadCount = 0;
-          }
-          hasValidSource = true;
-          break; // Stop after first Inbox match — never scan other folders
         }
-      } catch (e) {
-        console.warn('DOM unread search failed:', e);
-      }
-    }
 
-    // 3. Fallback to provider-specific selectors (already inbox-scoped by nature)
-    if (!hasValidSource) {
-      const unreadSelectors = [
-        '[data-testid="unread-count"]',
-        '.unread-count',
-        '.bsU', // Gmail Inbox badge
-        '[href="#inbox"] .mail-NestedList-Item-Info-Badge', // Yandex Inbox badge
-        '[data-key="box=inbox"] .mail-NestedList-Item-Info-Badge',
-        '[data-title="Входящие"] .mail-NestedList-Item-Info-Badge'
-      ];
-
-      for (const selector of unreadSelectors) {
-        try {
-          const el = document.querySelector(selector) as HTMLElement | null;
-          if (el && el.offsetParent !== null) {
-            const text = (el.textContent || el.getAttribute('aria-label') || '').trim();
-            const num = parseInt(text.replace(/\D/g, ''), 10);
-            if (!isNaN(num) && num >= 0) {
-              unreadCount = num;
-              hasValidSource = true;
-              break;
-            }
-          }
-        } catch {}
+        if (inboxCount !== null) {
+          unreadCount = Math.max(0, inboxCount);
+        } else {
+          unreadCount = 0;
+        }
+        hasValidSource = true;
+        break; // Stop after first Inbox match — never scan other folders
       }
+    } catch (e) {
+      console.warn('DOM unread search failed:', e);
     }
+  }
+
+  // 4. Last-resort fallback — generic selectors with total-count guard
+  if (!hasValidSource) {
+    const genericSelectors = [
+      '[href="#inbox"] .badge',
+      '[data-key="box=inbox"] .badge',
+    ];
+
+    for (const selector of genericSelectors) {
+      try {
+        const el = document.querySelector(selector) as HTMLElement | null;
+        if (!el || el.offsetParent === null) continue;
+        const raw = (el.textContent || el.getAttribute('aria-label') || '').trim();
+        if (/писем|messages|total|всего|letters/i.test(raw)) continue;
+        const num = parseInt(raw.replace(/\D/g, ''), 10);
+        if (!isNaN(num) && num >= 0) {
+          unreadCount = num;
+          hasValidSource = true;
+          break;
+        }
+      } catch {}
+    }
+  }
 
     if (!hasValidSource) {
       console.log('⚠️ Skipping unread count update: Inbox element not found and title did not have a count');
@@ -671,48 +914,6 @@ window.addEventListener('message', (event) => {
   }
 });
 
-// Inject ad blocking styles to clean up Yandex Mail interface and reduce memory/render CPU
-function injectAdBlockerStyles(): void {
-  try {
-    const style = document.createElement('style');
-    style.id = 'owa-ad-blocker-styles';
-    style.textContent = `
-      /* Hide Yandex Mail ads */
-      .mail-Layout-Aside,
-      .ns-view-right-column,
-      .mail-Ads,
-      .js-mail-ads,
-      [class*="mail-Ads"],
-      [class*="direct-layout"],
-      div[class*="direct-"],
-      div[class*="Direct-"],
-      .mail-Layout-Main-header .direct-parent,
-      .mail-Layout-Main-header [class*="direct-"],
-      .mail-Layout-Main-header [class*="Direct-"],
-      .mail-Layout-Aside-content {
-        display: none !important;
-        width: 0 !important;
-        height: 0 !important;
-        opacity: 0 !important;
-        pointer-events: none !important;
-        overflow: hidden !important;
-      }
-      
-      /* Adjust layout to occupy full width after removing ad columns */
-      .mail-Layout-Content {
-        margin-right: 0 !important;
-      }
-      .mail-Layout-Inner {
-        margin-right: 0 !important;
-      }
-    `;
-    document.documentElement.appendChild(style);
-    console.log('✅ Ad blocking CSS injected');
-  } catch (e) {
-    console.warn('Failed to inject ad blocker CSS:', e);
-  }
-}
-
 // Set up minimal monitoring
 document.addEventListener('DOMContentLoaded', () => {
   console.log('✅ OWA DOM loaded');
@@ -720,8 +921,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Apply CPU optimization initially if active is false
   applyCpuOptimization(isTabActive);
 
-  // Inject ad blocker CSS
-  injectAdBlockerStyles();
+  observeYandexMail();
 
   // Auto-fill password if available
   autoFillPassword();
@@ -800,6 +1000,8 @@ window.addEventListener('load', (event) => {
     registerOnIframe(event.target as HTMLIFrameElement);
   }
 }, true);
+
+window.addEventListener('pagehide', stopObservingYandexMail, { once: true });
 
 console.log('✅ Minimal preload script ready');
 }

@@ -96,7 +96,11 @@ class AccountStore {
   }
 
   getAccountsSafe(): Omit<AccountMeta, 'password'>[] {
-    return this.getAccounts().map(({ password, ...rest }) => rest);
+    return this.getAccounts().map(account => {
+      const safeAccount = { ...account };
+      delete safeAccount.password;
+      return safeAccount;
+    });
   }
 
   getAccountPassword(id: string): string | undefined {
