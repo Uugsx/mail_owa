@@ -256,143 +256,129 @@ function detectUnreadCount(): void {
     console.log('🔍 Checking for unread count...');
     let unreadCount = 0;
     let hasValidSource = false;
-    let foundInbox = false;
 
     // 1. Try checking the tab/document title first (fastest, most generic & 0% CPU impact)
     const title = document.title || '';
     const titleMatch = title.match(/\((\d{1,3})\)/);
     if (titleMatch) {
       const num = parseInt(titleMatch[1], 10);
-      if (!isNaN(num) && num >= 0 && num < 10000) {
+      if (!isNaN(num) && num >= 0) {
         console.log(`Found count from document title: ${num}`);
         unreadCount = num;
         hasValidSource = true;
       }
     }
 
-    // 2. Fallback to targeted aria-label / tree-item search (only touches Inbox-related elements)
+    // 2. Strict Inbox-only DOM search — finds the EXACT "Входящие"/"Inbox" folder,
+    //    extracts its unread badge, and stops. Never aggregates across subfolders.
     if (!hasValidSource) {
       try {
-        // Only query elements with Inbox-related aria-labels or tree roles — avoids scanning thousands of spans/divs
-        const queryElements = document.querySelectorAll(
-          '[aria-label*="Входящие" i], [aria-label*="Inbox" i], [aria-label*="unread" i], [aria-label*="непрочитан" i], [role="treeitem"], [data-testid*="inbox" i], [data-testid*="unread" i]'
-        );
-        
-        for (let i = 0; i < queryElements.length; i++) {
-          const el = queryElements[i] as HTMLElement;
-          if (!el) continue;
-          
+        const candidates = document.querySelectorAll('[role="treeitem"], span, a, div, li');
+        for (let i = 0; i < candidates.length; i++) {
+          const el = candidates[i] as HTMLElement;
+          if (!el || (el.offsetParent === null && el.clientHeight === 0 && el.clientWidth === 0)) continue;
+
           const text = (el.textContent || '').trim();
           const aria = el.getAttribute('aria-label') || '';
-          
-          const isInboxText = text === 'Входящие' || text === 'Inbox' || (el.getAttribute('role') === 'treeitem' && (text.startsWith('Входящие') || text.startsWith('Inbox')));
-          const isInboxAria = aria.includes('Входящие') || aria.toLowerCase().includes('inbox') || 
-                              aria.includes('непрочитанные') || aria.toLowerCase().includes('unread');
-          
-          if (isInboxText || isInboxAria) {
-            if (el.offsetParent === null && el.clientHeight === 0 && el.clientWidth === 0) continue;
-            
-            foundInbox = true;
-            
-            // Check if the element itself has a number (e.g. "Входящие (2)")
-            const m = (text + ' ' + aria).match(/\d+/);
-            if (m) {
-              const num = parseInt(m[0], 10);
-              if (!isNaN(num) && num > 0) {
-                unreadCount = Math.max(unreadCount, num);
-              }
-            }
-            
-            // Check sibling elements for count badge
+          const elTitle = el.getAttribute('title') || '';
+
+          // Exact match only — prevents subfolders like "Мониторинг ИПОЛ" from matching
+          const isInboxFolder =
+            text === 'Входящие' || text === 'Inbox' ||
+            aria === 'Входящие' || aria === 'Inbox' ||
+            elTitle === 'Входящие' || elTitle === 'Inbox';
+
+          if (!isInboxFolder) continue;
+
+          console.log('📬 Found Inbox folder:', el.tagName, text || aria);
+          let inboxCount: number | null = null;
+
+          // (a) Element's own aria-label may contain the count: "Входящие, непрочитанных: 3"
+          const ariaCount = aria.match(/(?:непрочитанных?|unread)[^0-9]*(\d+)/i);
+          if (ariaCount) {
+            inboxCount = parseInt(ariaCount[1], 10);
+          }
+
+          // (b) Check next siblings for a standalone number badge
+          if (inboxCount === null) {
             let sibling = el.nextElementSibling;
             while (sibling) {
               const sibText = (sibling.textContent || '').trim();
-              const match = sibText.match(/^(\d+)(?:\s*[\/|of]\s*\d+)?$/i);
-              if (match) {
-                const num = parseInt(match[1], 10);
-                if (!isNaN(num) && num > 0) {
-                  unreadCount = Math.max(unreadCount, num);
-                  break;
-                }
+              if (/^\d{1,3}$/.test(sibText)) {
+                inboxCount = parseInt(sibText, 10);
+                break;
               }
               sibling = sibling.nextElementSibling;
             }
-            
-            // Check parent row children (siblings of the name element within the same folder row)
+          }
+
+          // (c) Check parent row children for a number badge
+          if (inboxCount === null) {
             const parent = el.parentElement;
             if (parent) {
-              const children = Array.from(parent.children);
-              for (const child of children) {
-                if (child === el || child.contains(el)) continue;
-                const childText = (child.textContent || '').trim();
-                const match = childText.match(/^(\d+)(?:\s*[\/|of]\s*\d+)?$/i);
-                if (match) {
-                  const num = parseInt(match[1], 10);
-                  if (!isNaN(num) && num > 0) {
-                    unreadCount = Math.max(unreadCount, num);
-                  }
-                }
-              }
-              
-              // Also check the immediate parent row's combined text content (only contains this folder's name and badge)
-              const parentText = (parent.textContent || '').trim();
               const parentAria = parent.getAttribute('aria-label') || '';
-              const parentMatch = (parentText + ' ' + parentAria).match(/\d+/);
-              if (parentMatch) {
-                const num = parseInt(parentMatch[0], 10);
-                if (!isNaN(num) && num > 0 && num < 10000) {
-                  unreadCount = Math.max(unreadCount, num);
+              const parentAriaCount = parentAria.match(/(?:непрочитанных?|unread)[^0-9]*(\d+)/i);
+              if (parentAriaCount) {
+                inboxCount = parseInt(parentAriaCount[1], 10);
+              } else {
+                for (const child of Array.from(parent.children)) {
+                  if (child === el || child.contains(el)) continue;
+                  const childText = (child.textContent || '').trim();
+                  if (/^\d{1,3}$/.test(childText)) {
+                    inboxCount = parseInt(childText, 10);
+                    break;
+                  }
                 }
               }
             }
           }
+
+          if (inboxCount !== null) {
+            unreadCount = Math.max(0, inboxCount);
+          } else {
+            unreadCount = 0;
+          }
+          hasValidSource = true;
+          break; // Stop after first Inbox match — never scan other folders
         }
       } catch (e) {
         console.warn('DOM unread search failed:', e);
       }
     }
 
-    // 3. Fallback to highly specific selectors
-    let foundSelector = false;
-    if (!hasValidSource && unreadCount === 0) {
+    // 3. Fallback to provider-specific selectors (already inbox-scoped by nature)
+    if (!hasValidSource) {
       const unreadSelectors = [
         '[data-testid="unread-count"]',
         '.unread-count',
-        '.bsU', // Gmail unread badge (Inbox-only)
-        '[href="#inbox"] .mail-NestedList-Item-Info-Badge', // Yandex Mail Inbox folder badge
-        '[data-key="box=inbox"] .mail-NestedList-Item-Info-Badge', // Yandex alternative
-        '[data-title="Входящие"] .mail-NestedList-Item-Info-Badge' // Yandex title alternative
+        '.bsU', // Gmail Inbox badge
+        '[href="#inbox"] .mail-NestedList-Item-Info-Badge', // Yandex Inbox badge
+        '[data-key="box=inbox"] .mail-NestedList-Item-Info-Badge',
+        '[data-title="Входящие"] .mail-NestedList-Item-Info-Badge'
       ];
-      
+
       for (const selector of unreadSelectors) {
         try {
-          const elements = document.querySelectorAll(selector);
-          if (elements.length > 0) {
-            foundSelector = true;
-          }
-          for (let i = 0; i < elements.length; i++) {
-            const el = elements[i] as HTMLElement;
-            if ((el as any).offsetParent === null && el.clientHeight === 0 && el.clientWidth === 0) continue;
-            
+          const el = document.querySelector(selector) as HTMLElement | null;
+          if (el && el.offsetParent !== null) {
             const text = (el.textContent || el.getAttribute('aria-label') || '').trim();
             const num = parseInt(text.replace(/\D/g, ''), 10);
-            if (!isNaN(num) && num > 0) {
-              unreadCount = Math.max(unreadCount, num);
+            if (!isNaN(num) && num >= 0) {
+              unreadCount = num;
+              hasValidSource = true;
+              break;
             }
           }
         } catch {}
       }
     }
 
-    // Only send the unread count update if we actually got it from a valid source (title, found folder, or matched selector badge).
-    // This prevents resetting counts to 0 when navigating, loading, or when the sidebar is collapsed.
-    const shouldUpdate = hasValidSource || foundInbox || foundSelector;
-    if (!shouldUpdate) {
+    if (!hasValidSource) {
       console.log('⚠️ Skipping unread count update: Inbox element not found and title did not have a count');
       return;
     }
 
-    console.log(`📤 Final unread count detected: ${unreadCount}`);
+    console.log(`📤 Final unread count (Inbox only): ${unreadCount}`);
     
     const accountId = (window as any).OWA_ACCOUNT_ID || (typeof window !== 'undefined' && window.name);
     try {
