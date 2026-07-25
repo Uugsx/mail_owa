@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AccountMeta } from '../../main/types';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { useTheme } from './ThemeProvider';
@@ -168,53 +168,6 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
     const handleDidNavigate = (event: any) => {
       console.log(`Webview navigated to: ${event.url} for account: ${account.displayName}`);
-
-      // Check if this is a CAS login page and try to auto-fill password
-      if (event.url.includes('cas.smartds.ru') || event.url.includes('/cas/') || event.url.includes('login')) {
-        console.log('🔐 Detected CAS/login page, attempting password auto-fill');
-
-        // Wait a bit for the page to load, then try to fill password
-        setTimeout(() => {
-          if (account.password) {
-            webview.executeJavaScript(`
-              try {
-                // Try to find password fields and fill them
-                const passwordFields = document.querySelectorAll('input[type="password"]');
-                const usernameFields = document.querySelectorAll('input[type="text"], input[name*="user"], input[name*="login"]');
-
-                console.log('🔑 Found password fields:', passwordFields.length);
-                console.log('👤 Found username fields:', usernameFields.length);
-
-                // Fill password fields
-                passwordFields.forEach(field => {
-                  if (field instanceof HTMLInputElement) {
-                    field.value = ${JSON.stringify(account.password)};
-                    field.dispatchEvent(new Event('input', { bubbles: true }));
-                    field.dispatchEvent(new Event('change', { bubbles: true }));
-                    console.log('✅ Password auto-filled for CAS page');
-                  }
-                });
-
-                // Try to fill username if available
-                if (${JSON.stringify(!!account.username)}) {
-                  usernameFields.forEach(field => {
-                    if (field instanceof HTMLInputElement && !field.value) {
-                      field.value = ${JSON.stringify(account.username)};
-                      field.dispatchEvent(new Event('input', { bubbles: true }));
-                      field.dispatchEvent(new Event('change', { bubbles: true }));
-                      console.log('✅ Username auto-filled for CAS page');
-                    }
-                  });
-                }
-              } catch (error) {
-                console.warn('CAS auto-fill failed:', error);
-              }
-            `).catch((error) => {
-              console.warn('Failed to execute CAS auto-fill script:', error);
-            });
-          }
-        }, 2000); // Wait 2 seconds for page to fully load
-      }
     };
 
     // Fallback: derive unread from window title like "(3) Outlook"
@@ -267,10 +220,13 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
       }
     };
 
+    let ipcHandler: ((event: any) => void) | undefined;
+    let consoleHandler: ((event: any) => void) | undefined;
+
     // Attach event listeners
     try {
       // Bridge unread via ipc-message from preload (sendToHost)
-      const ipcHandler = (e: any) => {
+      ipcHandler = (e: any) => {
         try {
           if (e.channel === 'unread-count' && e.args && e.args[0]) {
             const payload = e.args[0] || {};
@@ -285,12 +241,17 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
               }, '*');
             }
           } else if (e.channel === 'get-account-info') {
-            try {
-              webview.send('password-fill-enhanced', {
-                username: account.username,
-                password: account.password
-              });
-            } catch {}
+            (async () => {
+              try {
+                const password = await window.electronAPI?.accounts?.getPassword?.(account.id);
+                if (password) {
+                  webview.send('password-fill-enhanced', {
+                    username: account.username,
+                    password
+                  });
+                }
+              } catch {}
+            })();
           }
         } catch (err) {
           console.warn('ipc-message bridge failed:', err);
@@ -298,7 +259,7 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
       };
       (webview as any).addEventListener('ipc-message', ipcHandler);
 
-      const consoleHandler = (e: any) => {
+      consoleHandler = (e: any) => {
         console.log(`[Webview ${account.displayName}] Console:`, e.message);
       };
       webview.addEventListener('console-message', consoleHandler);
@@ -326,7 +287,8 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
         // Cleanup event listeners
         if (webview) {
-          try { webview.removeEventListener('console-message', consoleHandler); } catch {}
+          if (consoleHandler) try { webview.removeEventListener('console-message', consoleHandler); } catch {}
+          if (ipcHandler) try { (webview as any).removeEventListener('ipc-message', ipcHandler); } catch {}
           webview.removeEventListener('dom-ready', handleDOMReady);
           webview.removeEventListener('did-start-loading', handleDidStartLoading);
           webview.removeEventListener('did-stop-loading', handleDidStopLoading);
@@ -342,7 +304,7 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
         console.error('Failed to remove event listeners:', error);
       }
     };
-  }, [webviewEl, account.id, account.loginUrl, account.password, account.username, account.displayName, partitionName, preloadPath]);
+  }, [webviewEl, account.id, account.loginUrl, account.username, account.displayName, partitionName, preloadPath, isActive, isDark]);
 
   // Sync dark theme with the webview when theme or active state changes
   useEffect(() => {
@@ -361,22 +323,26 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
         console.warn('Failed to send set-active to webview:', err);
       }
     }
-  }, [webviewEl, isActive]);
+  }, [webviewEl, isActive, account.displayName]);
 
   // Sync credentials with the webview when they change
   useEffect(() => {
-    if (webviewEl && isReady) {
-      console.log(`📨 Syncing credentials to webview for ${account.displayName}: ${account.username}`);
-      try {
-        webviewEl.send('password-fill-enhanced', {
-          username: account.username,
-          password: account.password
-        });
-      } catch (err) {
-        console.warn('Failed to sync updated credentials to webview:', err);
-      }
+    if (webviewEl && isReady && account.username) {
+      (async () => {
+        try {
+          const password = await window.electronAPI?.accounts?.getPassword?.(account.id);
+          if (password) {
+            webviewEl.send('password-fill-enhanced', {
+              username: account.username,
+              password
+            });
+          }
+        } catch (err) {
+          console.warn('Failed to sync credentials to webview:', err);
+        }
+      })();
     }
-  }, [webviewEl, isReady, account.username, account.password]);
+  }, [webviewEl, isReady, account.username, account.id, account.displayName]);
 
   const handleRetry = async () => {
     try {
@@ -407,62 +373,6 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
       }
     }
   };
-
-  // Simple unread count detection for OWA
-  function detectUnreadCount(): void {
-    try {
-      // Look for common OWA unread count indicators
-      const unreadSelectors = [
-        '[data-testid="unread-count"]',
-        '.unread-count',
-        '[aria-label*="unread"]',
-        '.badge:not(.read)',
-        '.count:not(.read)',
-        '.ms-Icon--MessageFill:not(.is-read)',
-        '[class*="unread"]',
-        '[data-icon-name="MessageFill"]'
-      ];
-      
-      let unreadCount = 0;
-      
-      for (const selector of unreadSelectors) {
-        const elements = document.querySelectorAll(selector);
-        for (let i = 0; i < elements.length; i++) {
-          const element = elements[i] as HTMLElement;
-          const text = element.textContent?.trim() || element.getAttribute('aria-label')?.trim() || '';
-          
-          // Extract numbers from the text
-          const countMatch = text.match(/(\d+)/);
-          if (countMatch) {
-            const count = parseInt(countMatch[1], 10);
-            if (!isNaN(count) && count > 0) {
-              unreadCount = Math.max(unreadCount, count);
-            }
-          }
-          
-          // Special case for elements that just contain a number
-          if (!countMatch && text && !isNaN(parseInt(text, 10))) {
-            const count = parseInt(text, 10);
-            if (count > 0) {
-              unreadCount = Math.max(unreadCount, count);
-            }
-          }
-        }
-      }
-      
-      // Send unread count to main process with accountId
-      if (typeof window !== 'undefined' && window.parent) {
-        window.parent.postMessage({
-          type: 'webview-message',
-          channel: 'unread-count',
-          data: unreadCount,
-          accountId: account.id
-        }, '*');
-      }
-    } catch (error) {
-      console.warn('Failed to detect unread count:', error);
-    }
-  }
 
   if (hasError) {
     return (
@@ -521,22 +431,20 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
       {/* Webview with proper partition and settings */}
       <webview
-        ref={setWebviewEl}
+        ref={(element) => setWebviewEl(element as unknown as Electron.WebviewTag | null)}
         src={account.loginUrl}
         partition={partitionName}
-        allowpopups={true}
         preload={preloadPath}
         autosize={false}
         nodeintegration={false}
         style={isActive ? {} : { position: 'absolute', width: '0px', height: '0px', opacity: 0, pointerEvents: 'none', visibility: 'hidden' }}
-        webpreferences="contextIsolation=true,sandbox=false,allowRunningInsecureContent=true,persistSession=true,enableRemoteModule=false,nativeWindowOpen=true,ignoreSSL=true,ignoreCertificateErrors=true,backgroundThrottling=true"
+        webpreferences="contextIsolation=true,sandbox=true,allowRunningInsecureContent=false,backgroundThrottling=true"
         useragent={account.loginUrl.includes('google') || account.loginUrl.includes('gmail')
           ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15 OWA-Account-ID/${account.id}`
           : `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 OWA-Account-ID/${account.id}`
         }
         className="w-full h-full flex-1"
         data-account-id={account.id} // Add data attribute for easier selection
-        name={account.id} // Pass account ID through name attribute to ensure reliable retrieval in preload
       />
     </div>
   );

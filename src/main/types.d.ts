@@ -32,11 +32,12 @@ export interface CustomNotificationOptions {
 
 export interface IpcChannels {
   // Account management
-  'accounts:get': () => AccountMeta[];
+  'accounts:get': () => Omit<AccountMeta, 'password'>[];
   'accounts:add': (account: Omit<AccountMeta, 'id' | 'createdAt'>) => AccountMeta;
   'accounts:update': (id: string, updates: Partial<AccountMeta>) => void;
   'accounts:delete': (id: string) => void;
   'accounts:setActive': (id: string) => void;
+  'accounts:get-password': (accountId: string) => string | undefined;
   
   // Webview communication
   'webview:unread-count': (accountId: string, count: number) => void;
@@ -51,11 +52,12 @@ export interface IpcChannels {
 
 export interface PreloadAPI {
   accounts: {
-    get: () => Promise<AccountMeta[]>;
+    get: () => Promise<Omit<AccountMeta, 'password'>[]>;
     add: (account: Omit<AccountMeta, 'id' | 'createdAt'>) => Promise<AccountMeta>;
     update: (id: string, updates: Partial<AccountMeta>) => Promise<void>;
     delete: (id: string) => Promise<void>;
     setActive: (id: string) => Promise<void>;
+    getPassword: (id: string) => Promise<string | undefined>;
   };
   webview: {
     onUnreadCount: (callback: (accountId: string, count: number) => void) => void;
@@ -66,7 +68,7 @@ export interface PreloadAPI {
   app: {
     getState: () => Promise<AppState>;
     setBadge: (count: number) => Promise<void>;
-    showNotification: (options: CustomNotificationOptions & { accountId: string }) => Promise<void>;
+    showNotification: (options: CustomNotificationOptions & { accountId?: string }) => Promise<void>;
     openExternal: (url: string) => Promise<void>;
     openOWAInWindow: (url: string, title: string, partitionName: string) => Promise<boolean>;
     getWebviewPreloadPath: () => Promise<string>;
@@ -74,6 +76,7 @@ export interface PreloadAPI {
     getInitialThemeSync: () => boolean;
     playSystemSound: (soundName: string) => Promise<void>;
     clearSessionStorage: (accountId: string) => Promise<boolean>;
+    getDarkReaderSource: () => Promise<string | null>;
   };
 }
 

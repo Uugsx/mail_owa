@@ -30,9 +30,6 @@ function saveAllSessions(): Promise<void> {
     const savePromises = accounts.map(account => {
       return new Promise<void>((resolveSave) => {
         try {
-          const url = new URL(account.loginUrl);
-          const domain = url.hostname;
-          
           const partitionName = `persist:owa-${account.id}`;
           
           const ses = session.fromPartition(partitionName);
@@ -47,16 +44,8 @@ function saveAllSessions(): Promise<void> {
           new Promise(resolve => {
             try {
               const workers = ses.serviceWorkers.getAllRunning();
-              if (workers && typeof workers.then === 'function') {
-                workers.then((workerList: any) => {
-                  console.log(`🔧 Found ${Object.keys(workerList).length} service workers for ${account.displayName}`);
-                  resolve(undefined);
-                }).catch(() => resolve(undefined));
-              } else {
-                // getAllRunning doesn't return a promise in this Electron version
-                console.log(`🔧 Service workers checked for ${account.displayName}`);
-                resolve(undefined);
-              }
+              console.log(`🔧 Found ${Object.keys(workers).length} service workers for ${account.displayName}`);
+              resolve(undefined);
             } catch (error) {
               resolve(undefined);
             }
@@ -93,18 +82,6 @@ function saveAllSessions(): Promise<void> {
 // Initialize persistent sessions for better session management
 function initializeSessions(): Promise<void> {
   return new Promise((resolve) => {
-    // Configure default session to ignore SSL errors
-    const defaultSession = session.defaultSession;
-    defaultSession.setCertificateVerifyProc((request, callback) => {
-      callback(0); // Accept all certificates
-    });
-
-    // Also disable SSL verification completely
-    defaultSession.webRequest.onBeforeRequest((details, callback) => {
-      // Allow all requests
-      callback({ cancel: false });
-    });
-    
     // Get all accounts and pre-configure their sessions
     const accounts = accountStore.getAccounts();
     
@@ -128,18 +105,9 @@ function initializeSessions(): Promise<void> {
           // Initialize session with proper settings
           const ses = session.fromPartition(partitionName);
           
-          // Ignore SSL errors for this session
-          ses.setCertificateVerifyProc((request, callback) => {
-            callback(0); // Accept all certificates
-          });
-          
           // Configure security settings
-          ses.setPermissionRequestHandler((webContents, permission, callback) => {
-            if (permission === 'notifications' || permission === 'media') {
-              callback(true);
-            } else {
-              callback(false);
-            }
+          ses.setPermissionRequestHandler((_webContents, permission, callback) => {
+            callback(permission === 'notifications');
           });
           
           // Set proper user agent for OWA compatibility
@@ -194,7 +162,6 @@ function initializeSessions(): Promise<void> {
           });
 
           // Configure enhanced cookie and session persistence
-          let lastCookieFlush = 0;
           ses.cookies.on('changed', (event, cookie, cause, removed) => {
             if (removed) return;
             
@@ -364,9 +331,36 @@ async function createWindow(): Promise<void> {
       preload: join(__dirname, '../preload/preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false, // Need to disable sandbox for webview
+      sandbox: true,
       webviewTag: true, // Enable webview tag
     },
+  });
+
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    const partitionPrefix = 'persist:owa-';
+    const accountId = params.partition?.startsWith(partitionPrefix)
+      ? params.partition.slice(partitionPrefix.length)
+      : '';
+    const account = accountStore.getAccounts().find(item => item.id === accountId);
+    if (!account || params.partition !== `${partitionPrefix}${accountId}`) {
+      event.preventDefault();
+      return;
+    }
+    try {
+      const requestedUrl = new URL(params.src);
+      if (requestedUrl.protocol !== 'https:') {
+        event.preventDefault();
+        return;
+      }
+    } catch {
+      event.preventDefault();
+      return;
+    }
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.allowRunningInsecureContent = false;
+    webPreferences.preload = join(__dirname, '../preload/webview-preload.js');
   });
 
   // Dynamically set macOS Dock icon to display the correct app logo
@@ -458,7 +452,12 @@ async function createWindow(): Promise<void> {
 
   // Handle external links
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    try {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'mailto:') {
+        void shell.openExternal(parsedUrl.toString());
+      }
+    } catch {}
     return { action: 'deny' };
   });
 }
@@ -541,16 +540,30 @@ function createTray(): void {
 
 // IPC handlers
 ipcMain.handle('accounts:get', () => {
-  return accountStore.getAccounts();
+  return accountStore.getAccountsSafe();
+});
+
+ipcMain.handle('accounts:get-password', (_, accountId: string) => {
+  if (!accountStore.getAccounts().some(account => account.id === accountId)) return null;
+  return accountStore.getAccountPassword(accountId);
 });
 
 ipcMain.handle('accounts:add', (_, account: AccountMeta) => {
+  const parsedUrl = new URL(account.loginUrl);
+  if (parsedUrl.protocol !== 'https:' || !account.displayName?.trim()) {
+    throw new Error('A display name and a valid HTTPS login URL are required');
+  }
   const newAccount = accountStore.addAccount(account);
   updateTrayMenu();
-  return newAccount;
+  const { password, ...safeAccount } = newAccount;
+  return safeAccount;
 });
 
 ipcMain.handle('accounts:update', (_, accountId: string, updates: Partial<AccountMeta>) => {
+  if (updates.loginUrl) {
+    const parsedUrl = new URL(updates.loginUrl);
+    if (parsedUrl.protocol !== 'https:') throw new Error('Login URL must use HTTPS');
+  }
   const updatedAccount = accountStore.updateAccount(accountId, updates);
   if (updatedAccount) {
     console.log(`✅ Account ${accountId} updated successfully`);
@@ -558,7 +571,7 @@ ipcMain.handle('accounts:update', (_, accountId: string, updates: Partial<Accoun
     console.warn(`⚠️ Failed to update account ${accountId}`);
   }
   updateTrayMenu();
-  return accountStore.getAccounts();
+  return accountStore.getAccountsSafe();
 });
 
 ipcMain.handle('accounts:remove', (_, accountId: string) => {
@@ -569,10 +582,12 @@ ipcMain.handle('accounts:remove', (_, accountId: string) => {
     console.warn(`⚠️ Failed to remove account ${accountId}`);
   }
   updateTrayMenu();
-  return accountStore.getAccounts();
+  return accountStore.getAccountsSafe();
 });
 
 ipcMain.handle('accounts:setActive', (_, accountId: string) => {
+  if (!accountStore.getAccounts().some(account => account.id === accountId)) return false;
+  accountStore.setLastActiveAccountId(accountId);
   // Handle account switching
   if (mainWindow) {
     mainWindow.webContents.send('switch-account', accountId);
@@ -582,6 +597,7 @@ ipcMain.handle('accounts:setActive', (_, accountId: string) => {
 
 ipcMain.handle('session:clear-storage', async (_, accountId: string) => {
   try {
+    if (!accountStore.getAccounts().some(account => account.id === accountId)) return false;
     const partitionName = `persist:owa-${accountId}`;
     const ses = session.fromPartition(partitionName);
     await ses.clearStorageData();
@@ -594,10 +610,7 @@ ipcMain.handle('session:clear-storage', async (_, accountId: string) => {
 });
 
 ipcMain.handle('app:get-state', () => {
-  return {
-    accounts: accountStore.getAccounts(),
-    windowState: accountStore.getWindowState()
-  };
+  return accountStore.getState();
 });
 
 ipcMain.handle('app:show-notification', (_, options: CustomNotificationOptions) => {
@@ -640,18 +653,21 @@ ipcMain.handle('app:show-notification', (_, options: CustomNotificationOptions) 
 
 ipcMain.handle('app:play-system-sound', (_, soundName: string) => {
   try {
-    const { exec } = require('child_process');
-    // Sanitize sound name to prevent any shell injection
+    const { execFile } = require('child_process');
     const safeSound = soundName.replace(/[^a-zA-Z0-9_-]/g, '');
     const soundPath = `/System/Library/Sounds/${safeSound}.aiff`;
-    exec(`afplay "${soundPath}"`);
+    execFile('afplay', [soundPath]);
   } catch (e) {
     console.warn('Failed to play system sound:', e);
   }
 });
 
 ipcMain.handle('app:open-external', (_, url: string) => {
-  shell.openExternal(url);
+  const parsedUrl = new URL(url);
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'mailto:') {
+    throw new Error('Only HTTPS and mailto links can be opened externally');
+  }
+  return shell.openExternal(parsedUrl.toString());
 });
 
 // Provide absolute path to the webview preload script (works in dev and prod)
@@ -697,7 +713,7 @@ ipcMain.handle('app:get-darkreader-source', () => {
 
 function setAppMenu(): void {
   const isMac = process.platform === 'darwin';
-  const template: Electron.MenuItemConstructorOptions[] = [
+  const template = [
     ...(isMac
       ? [
           {
@@ -802,10 +818,10 @@ function setAppMenu(): void {
               { type: 'separator' },
               { role: 'window' }
             ] as Electron.MenuItemConstructorOptions[]
-          : [{ role: 'close' } as Electron.MenuItemConstructorOptions[]])
+          : [{ role: 'close' }])
       ]
     }
-  ];
+  ] as Electron.MenuItemConstructorOptions[];
 
   const menu = Menu.buildFromTemplate(template);
   Menu.setApplicationMenu(menu);
@@ -814,15 +830,6 @@ function setAppMenu(): void {
 // Handle application events
 app.whenReady().then(async () => {
   setAppMenu();
-  // Ignore SSL errors to prevent handshake failures
-  app.commandLine.appendSwitch('--ignore-ssl-errors');
-  app.commandLine.appendSwitch('--ignore-certificate-errors');
-  app.commandLine.appendSwitch('--allow-insecure-localhost');
-  app.commandLine.appendSwitch('--disable-web-security');
-  app.commandLine.appendSwitch('--ignore-ssl-errors-spki-list');
-  app.commandLine.appendSwitch('--ignore-certificate-errors-spki-list');
-  app.commandLine.appendSwitch('--ignore-ssl-errors-subject-alt-name-list');
-  app.commandLine.appendSwitch('--ignore-certificate-errors-subject-alt-name-list');
   // NOTE: We intentionally do NOT set --disable-background-timer-throttling,
   // --disable-backgrounding-occluded-windows, or --disable-renderer-backgrounding.
   // Those flags prevent Chromium from throttling hidden webview renderers, causing
@@ -851,6 +858,9 @@ app.on('window-all-closed', () => {
 app.on('activate', async () => {
   if (mainWindow === null) {
     await createWindow();
+  } else if (!mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+    mainWindow.show();
+    mainWindow.focus();
   }
 });
 
@@ -886,11 +896,14 @@ ipcMain.on('app:close-request', () => {
 
 // Add webview communication handlers
 ipcMain.on('webview:unread-count', (event, accountId: string, count: number) => {
+  const normalizedCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  if (!accountStore.getAccounts().some(account => account.id === accountId)) return;
+  accountStore.updateAccount(accountId, { unreadCount: normalizedCount });
   try {
     console.log(`↔️ ipc: webview:unread-count account=${accountId} count=${count}`);
   } catch {}
   if (mainWindow) {
-    mainWindow.webContents.send('webview:unread-count', accountId, count);
+    mainWindow.webContents.send('webview:unread-count', accountId, normalizedCount);
   }
 });
 

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState, ReactNode } from 'react';
 
 export interface AppTheme {
   id: string;
@@ -296,7 +296,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   const activeThemeRaw = themes.find(t => t.id === themeId) || themes[0];
   
   // Resolve system theme dynamically
-  const activeTheme = themeId === 'system'
+  const activeTheme = useMemo(() => themeId === 'system'
     ? {
         ...activeThemeRaw,
         isDark: isSystemDark,
@@ -313,7 +313,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
         topbarBorder: isSystemDark ? 'border-[#2C2C2E]' : 'border-[#E5E5E7]',
         hoverBg: isSystemDark ? 'hover:bg-white/5' : 'hover:bg-black/5'
       }
-    : activeThemeRaw;
+    : activeThemeRaw, [activeThemeRaw, isSystemDark, themeId]);
 
   useEffect(() => {
     if (activeTheme.isDark) {

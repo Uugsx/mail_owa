@@ -1,7 +1,29 @@
 import Store from 'electron-store';
 import { v4 as uuidv4 } from 'uuid';
 import { AccountMeta, AppState } from './types';
-import { session } from 'electron';
+import { safeStorage, session } from 'electron';
+
+const ENCRYPTED_PREFIX = 'safeStorage:v1:';
+
+function encryptPassword(password?: string): string | undefined {
+  if (!password) return undefined;
+  if (password.startsWith(ENCRYPTED_PREFIX)) return password;
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Secure password storage is not available on this system');
+  }
+  return ENCRYPTED_PREFIX + safeStorage.encryptString(password).toString('base64');
+}
+
+function decryptPassword(password?: string): string | undefined {
+  if (!password) return undefined;
+  if (!password.startsWith(ENCRYPTED_PREFIX)) return password;
+  try {
+    return safeStorage.decryptString(Buffer.from(password.slice(ENCRYPTED_PREFIX.length), 'base64'));
+  } catch (error) {
+    console.error('Failed to decrypt a stored account password:', error);
+    return undefined;
+  }
+}
 
 const schema = {
   accounts: {
@@ -53,11 +75,33 @@ class AccountStore {
           height: 800
         }
       }
-    }) as Store<AppState>;
+    }) as unknown as Store<AppState>;
   }
 
   getAccounts(): AccountMeta[] {
-    return this.store.get('accounts', []);
+    const storedAccounts = this.store.get('accounts', []);
+    let needsMigration = false;
+    const accounts = storedAccounts.map(account => {
+      if (account.password && !account.password.startsWith(ENCRYPTED_PREFIX)) needsMigration = true;
+      return { ...account, password: decryptPassword(account.password) };
+    });
+
+    if (needsMigration && safeStorage.isEncryptionAvailable()) {
+      this.store.set('accounts', accounts.map(account => ({
+        ...account,
+        password: encryptPassword(account.password)
+      })));
+    }
+    return accounts;
+  }
+
+  getAccountsSafe(): Omit<AccountMeta, 'password'>[] {
+    return this.getAccounts().map(({ password, ...rest }) => rest);
+  }
+
+  getAccountPassword(id: string): string | undefined {
+    const accounts = this.getAccounts();
+    return accounts.find(acc => acc.id === id)?.password;
   }
 
   addAccount(accountData: Omit<AccountMeta, 'id' | 'createdAt'>): AccountMeta {
@@ -70,7 +114,7 @@ class AccountStore {
 
     const accounts = this.getAccounts();
     accounts.push(account);
-    this.store.set('accounts', accounts);
+    this.saveAccounts(accounts);
 
     return account;
   }
@@ -81,8 +125,8 @@ class AccountStore {
     
     if (index === -1) return null;
 
-    accounts[index] = { ...accounts[index], ...updates };
-    this.store.set('accounts', accounts);
+    accounts[index] = { ...accounts[index], ...updates, id: accounts[index].id, createdAt: accounts[index].createdAt };
+    this.saveAccounts(accounts);
     
     return accounts[index];
   }
@@ -94,7 +138,7 @@ class AccountStore {
     if (index === -1) return false;
 
     accounts.splice(index, 1);
-    this.store.set('accounts', accounts);
+    this.saveAccounts(accounts);
     
     // Clear session data for this account
     this.clearAccountSession(id);
@@ -159,6 +203,13 @@ class AccountStore {
     return this.getAccounts().reduce((total, account) => {
       return total + (account.unreadCount || 0);
     }, 0);
+  }
+
+  private saveAccounts(accounts: AccountMeta[]): void {
+    this.store.set('accounts', accounts.map(account => ({
+      ...account,
+      password: encryptPassword(account.password)
+    })));
   }
 }
 

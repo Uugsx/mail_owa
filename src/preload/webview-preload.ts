@@ -260,7 +260,7 @@ function detectUnreadCount(): void {
 
     // 1. Try checking the tab/document title first (fastest, most generic & 0% CPU impact)
     const title = document.title || '';
-    const titleMatch = title.match(/\((\d+)\)/);
+    const titleMatch = title.match(/\((\d{1,3})\)/);
     if (titleMatch) {
       const num = parseInt(titleMatch[1], 10);
       if (!isNaN(num) && num >= 0 && num < 10000) {
@@ -400,17 +400,6 @@ function detectUnreadCount(): void {
         ipcRenderer.send('webview:unread-count', accountId, unreadCount);
       }
     } catch {}
-    try { ipcRenderer.sendToHost('unread-count', { accountId, count: unreadCount }); } catch {}
-    try {
-      if (typeof window !== 'undefined' && window.parent && window.parent !== window && accountId) {
-        window.parent.postMessage({
-          type: 'webview-message',
-          channel: 'unread-count',
-          data: unreadCount,
-          accountId
-        }, '*');
-      }
-    } catch {}
   } catch (error) {
     console.warn('Failed to detect unread count:', error);
   }
@@ -530,7 +519,7 @@ function enhancedPasswordFill(): void {
             if (text === usernameLocal || text === `${usernameLocal}@yandex.ru` || text === `${usernameLocal}@yandex.com` || text === `${usernameLocal}@gmail.com`) {
               // Found the exact text element! Now find its closest clickable card/button or click it directly
               const clickable = el.closest('a, button, [role="button"], .passp-account-item, [class*="account-item"], [data-t="account-item"]') || el;
-              if (clickable && clickable.offsetParent !== null) {
+              if (clickable instanceof HTMLElement && clickable.offsetParent !== null) {
                 if ((clickable as any).__hasBeenClicked) continue;
                 (clickable as any).__hasBeenClicked = true;
 
@@ -656,7 +645,7 @@ function enhancedPasswordFill(): void {
 
 ipcRenderer.on('password-fill-enhanced', (_event, data) => {
   savedCredentials = data || {};
-  console.log('🔑 Credentials received/updated from host:', savedCredentials.username);
+  console.log('🔑 Credentials received/updated from host:', savedCredentials?.username);
   
   // If we receive new credentials, reset the submission flags to attempt logging in again
   hasSubmittedUsername = false;
@@ -762,18 +751,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (titleEl) {
       const titleObserver = new MutationObserver(() => {
         const title = document.title || '';
-        const m = title.match(/\((\d+)\)/);
+        const m = title.match(/\((\d{1,3})\)/);
         if (m) {
           const count = parseInt(m[1], 10);
           if (!isNaN(count) && count >= 0) {
             const accountId = (window as any).OWA_ACCOUNT_ID || (typeof window !== 'undefined' && window.name);
             try { if (accountId) ipcRenderer.send('webview:unread-count', accountId, count); } catch {}
-            try { ipcRenderer.sendToHost('unread-count', { accountId, count }); } catch {}
-            try {
-              if (typeof window !== 'undefined' && window.parent && window.parent !== window && accountId) {
-                window.parent.postMessage({ type: 'webview-message', channel: 'unread-count', data: count, accountId }, '*');
-              }
-            } catch {}
             console.log(`⚡ Title observer detected unread count: ${count}`);
           }
         }

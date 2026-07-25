@@ -27,7 +27,7 @@ const AppContent: React.FC = () => {
       const currentAccount = prev.find(acc => acc.id === accountId);
       if (currentAccount) {
         const previousCount = currentAccount.unreadCount || 0;
-        if (count > previousCount) {
+        if (count > previousCount && previousCount > 0) {
           const accountName = currentAccount.displayName || currentAccount.username;
           const diff = count - previousCount;
           const title = `Новое письмо (${accountName})`;
@@ -107,7 +107,7 @@ const AppContent: React.FC = () => {
   // Handle webview messages
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'webview-message') {
+      if (event.source === window && event.origin === window.location.origin && event.data?.type === 'webview-message') {
         console.log('📥 Received webview message:', event.data);
         
         // Get accountId from the message data
@@ -237,11 +237,11 @@ const AppContent: React.FC = () => {
     }
   };
 
-  const handleRefreshAccount = () => {
+  const handleRefreshAccount = useCallback(() => {
     // Trigger refresh of active webview
     const event = new CustomEvent('refresh-webview', { detail: activeAccountId });
     window.dispatchEvent(event);
-  };
+  }, [activeAccountId]);
 
   // Listen for refresh command from the application menu
   useEffect(() => {
@@ -252,7 +252,7 @@ const AppContent: React.FC = () => {
     return () => {
       window.removeEventListener('menu:refresh-account', handleMenuRefresh);
     };
-  }, [activeAccountId]);
+  }, [handleRefreshAccount]);
 
   const activeAccount = accounts.find(acc => acc.id === activeAccountId);
 
@@ -272,6 +272,7 @@ const AppContent: React.FC = () => {
     <div className={`w-full h-full flex flex-col transition-colors ${
       isDark ? 'bg-gray-900' : 'bg-white'
     }`}>
+      <div className="mac-window-drag-strip" aria-hidden="true" />
       {/* Main content */}
       <div className="flex-1 flex overflow-hidden">
         {/* Sidebar */}
@@ -313,7 +314,6 @@ const AppContent: React.FC = () => {
                 isDark ? 'bg-gray-800' : 'bg-gray-50'
               }`}>
                 <div className="text-center">
-                  <div className="text-2xl mb-4">📧</div>
                   <h2 className={`text-xl font-semibold mb-2 ${
                     isDark ? 'text-gray-200' : 'text-gray-700'
                   }`}>
@@ -326,7 +326,7 @@ const AppContent: React.FC = () => {
                   </p>
                   <button
                     onClick={() => setShowAddModal(true)}
-                    className="px-4 py-2 bg-gradient-to-r from-primary-500 to-primary-600 text-white rounded-lg hover:from-primary-600 hover:to-primary-700 transition-all duration-200 shadow-elegant"
+                    className="px-4 py-2 bg-[#007aff] text-white rounded-md hover:bg-[#0877df] transition-colors"
                   >
                     {t.addAccount}
                   </button>

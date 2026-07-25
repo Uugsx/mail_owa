@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { PreloadAPI, AccountMeta, AppState, CustomNotificationOptions } from '../main/types';
+import { PreloadAPI } from '../main/types';
 
 // Expose the electron API to the renderer process
 const electronAPI: PreloadAPI = {
@@ -9,6 +9,7 @@ const electronAPI: PreloadAPI = {
     update: (id, updates) => ipcRenderer.invoke('accounts:update', id, updates),
     delete: (id) => ipcRenderer.invoke('accounts:remove', id),
     setActive: (id) => ipcRenderer.invoke('accounts:setActive', id),
+    getPassword: (id) => ipcRenderer.invoke('accounts:get-password', id),
   },
   webview: {
     onUnreadCount: (callback) => {
@@ -67,7 +68,7 @@ ipcRenderer.on('theme-changed', (_, isDark: boolean) => {
 
 // Handle webview messages from the renderer
 window.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'webview-message') {
+  if (event.source === window && event.origin === window.location.origin && event.data?.type === 'webview-message') {
     const { channel, accountId, data } = event.data;
     
     switch (channel) {

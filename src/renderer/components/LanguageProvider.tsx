@@ -82,14 +82,14 @@ const translations: Record<Language, Translations> = {
     username: 'Username',
     usernameOptional: 'Username (Optional)',
     usernamePlaceholder: 'e.g., john.doe@company.com',
-    usernameDescription: 'For display purposes only. Passwords are not stored.',
+    usernameDescription: 'Used for optional automatic sign-in.',
     avatarColor: 'Avatar Color',
     preview: 'Preview:',
     adding: 'Adding...',
     updateAccount: 'Update Account',
     updating: 'Updating...',
     password: 'Password (Optional)',
-    passwordDescription: 'Password will be saved securely and used for automatic login',
+    passwordDescription: 'Password is encrypted by the operating system and used for automatic login',
     
     // Topbar
     back: 'Back',
@@ -141,7 +141,7 @@ const translations: Record<Language, Translations> = {
     updateAccount: 'Обновить аккаунт',
     updating: 'Обновление...',
     password: 'Пароль (необязательно)',
-    passwordDescription: 'Пароль будет сохранен в защищенном виде и использован для автоматического входа',
+    passwordDescription: 'Пароль шифруется средствами операционной системы и используется для автоматического входа',
     
     // Topbar
     back: 'Назад',

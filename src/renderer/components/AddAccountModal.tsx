@@ -15,16 +15,15 @@ interface MailPreset {
   id: string;
   name: string;
   loginUrl: string;
-  icon: string;
   defaultColor: string;
 }
 
 const mailPresets: MailPreset[] = [
-  { id: 'yandex', name: 'Яндекс.Почта', loginUrl: 'https://passport.yandex.ru/auth?retpath=https%3A%2F%2Fmail.yandex.ru', icon: '🔴', defaultColor: 'bg-gradient-to-tr from-rose-500 to-orange-600' },
-  { id: 'gmail', name: 'Gmail', loginUrl: 'https://accounts.google.com/ServiceLogin?service=mail', icon: '🟡', defaultColor: 'bg-gradient-to-tr from-blue-500 to-indigo-600' },
-  { id: 'mailru', name: 'Mail.ru', loginUrl: 'https://account.mail.ru/login', icon: '🔵', defaultColor: 'bg-gradient-to-tr from-indigo-500 to-blue-600' },
-  { id: 'outlook', name: 'Outlook / Hotmail', loginUrl: 'https://outlook.live.com/owa/?nlp=1', icon: 'Ⓜ️', defaultColor: 'bg-gradient-to-tr from-teal-400 to-cyan-600' },
-  { id: 'custom', name: 'Exchange / Custom OWA', loginUrl: '', icon: '⚙️', defaultColor: 'bg-gradient-to-tr from-purple-500 to-pink-600' }
+  { id: 'yandex', name: 'Яндекс.Почта', loginUrl: 'https://passport.yandex.ru/auth?retpath=https%3A%2F%2Fmail.yandex.ru', defaultColor: '#ff3b30' },
+  { id: 'gmail', name: 'Gmail', loginUrl: 'https://accounts.google.com/ServiceLogin?service=mail', defaultColor: '#4285f4' },
+  { id: 'mailru', name: 'Mail.ru', loginUrl: 'https://account.mail.ru/login', defaultColor: '#007aff' },
+  { id: 'outlook', name: 'Outlook / Hotmail', loginUrl: 'https://outlook.live.com/owa/?nlp=1', defaultColor: '#00a4ef' },
+  { id: 'custom', name: 'Exchange / Custom OWA', loginUrl: '', defaultColor: '#8e8e93' }
 ];
 
 const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onClose, initialData }) => {
@@ -55,14 +54,14 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const colors = [
-    { name: 'Blue', value: 'bg-gradient-to-tr from-blue-500 to-indigo-600' },
-    { name: 'Emerald', value: 'bg-gradient-to-tr from-emerald-400 to-teal-600' },
-    { name: 'Purple', value: 'bg-gradient-to-tr from-purple-500 to-pink-600' },
-    { name: 'Rose', value: 'bg-gradient-to-tr from-rose-500 to-orange-600' },
-    { name: 'Amber', value: 'bg-gradient-to-tr from-amber-400 to-orange-500' },
-    { name: 'Indigo', value: 'bg-gradient-to-tr from-indigo-500 to-blue-600' },
-    { name: 'Pink', value: 'bg-gradient-to-tr from-pink-500 to-rose-500' },
-    { name: 'Teal', value: 'bg-gradient-to-tr from-teal-400 to-cyan-600' }
+    { name: 'Blue', value: '#007aff' },
+    { name: 'Green', value: '#34c759' },
+    { name: 'Purple', value: '#af52de' },
+    { name: 'Red', value: '#ff3b30' },
+    { name: 'Orange', value: '#ff9500' },
+    { name: 'Indigo', value: '#5856d6' },
+    { name: 'Pink', value: '#ff2d55' },
+    { name: 'Gray', value: '#8e8e93' }
   ];
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -115,12 +114,12 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
   // 1. Preset Selection Screen
   if (!selectedPreset) {
     return (
-      <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 animate-in fade-in duration-200">
-        <div className={`p-6 max-w-md w-full mx-4 shadow-2xl border ${
+      <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50">
+        <div className={`p-5 max-w-md w-full mx-4 shadow-xl border ${
           isDark 
             ? 'bg-gray-950/90 border-gray-850 text-gray-200' 
             : 'bg-white/95 border-slate-200 text-slate-800'
-        } backdrop-blur-xl rounded-2xl`}>
+        } rounded-xl`}>
           {/* Header */}
           <div className="flex items-center justify-between mb-6">
             <h2 className="text-lg font-semibold">
@@ -149,14 +148,14 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
                     color: prev.color || preset.defaultColor
                   }));
                 }}
-                className={`w-full flex items-center justify-between p-3.5 rounded-xl border text-left transition-all hover:scale-[1.02] active:scale-[0.98] ${
+                className={`w-full flex items-center justify-between p-3 rounded-lg border text-left transition-colors ${
                   isDark
                     ? 'border-gray-800 bg-gray-900/40 hover:border-gray-700 hover:bg-gray-900/70 text-gray-200'
                     : 'border-slate-200 bg-slate-50/50 hover:border-slate-300 hover:bg-slate-50 text-slate-800 shadow-sm'
                 }`}
               >
                 <div className="flex items-center space-x-3 min-w-0">
-                  <span className="text-xl flex-shrink-0">{preset.icon}</span>
+                  <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: preset.defaultColor }} />
                   <div className="min-w-0">
                     <p className="font-semibold text-sm">{preset.name}</p>
                     <p className="text-xs opacity-65 truncate max-w-[220px]">
@@ -175,12 +174,12 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
 
   // 2. Details Form Screen
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 animate-in fade-in duration-200">
-      <div className={`p-6 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto shadow-2xl border ${
+    <div className="fixed inset-0 bg-black/25 flex items-center justify-center z-50">
+      <div className={`p-5 max-w-md w-full mx-4 max-h-[90vh] overflow-y-auto shadow-xl border ${
         isDark 
           ? 'bg-gray-950/90 border-gray-850 text-gray-200' 
           : 'bg-white/95 border-slate-200 text-slate-800'
-      } backdrop-blur-xl rounded-2xl`}>
+      } rounded-xl`}>
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center space-x-2">
@@ -370,11 +369,12 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
                   key={color.value}
                   type="button"
                   onClick={() => handleChange('color', color.value)}
-                  className={`w-10 h-10 rounded-lg ${color.value} border-2 transition-all shadow-sm hover:shadow-md hover:scale-105 active:scale-95 ${
+                  className={`w-7 h-7 rounded-full border-2 transition-colors ${
                     formData.color === color.value
                       ? isDark ? 'border-white scale-110' : 'border-slate-800 scale-110'
                       : isDark ? 'border-gray-800 hover:border-gray-700' : 'border-slate-200 hover:border-slate-350'
                   }`}
+                  style={{ backgroundColor: color.value }}
                   title={color.name}
                 />
               ))}
@@ -390,18 +390,7 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
                 isDark ? 'text-gray-400' : 'text-gray-600'
               }`}>{t.preview}</p>
               <div className="flex items-center space-x-3">
-                <div
-                  className={`w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-medium shadow-sm ${
-                    formData.color || 'bg-gradient-to-tr from-blue-500 to-indigo-600'
-                  }`}
-                >
-                  {formData.displayName
-                    .split(' ')
-                    .map(word => word.charAt(0))
-                    .join('')
-                    .slice(0, 2)
-                    .toUpperCase()}
-                </div>
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: formData.color || '#8e8e93' }} />
                 <div>
                   <div className={`text-sm font-semibold ${
                     isDark ? 'text-gray-255' : 'text-gray-900'
@@ -432,7 +421,7 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
             <button
               type="submit"
               disabled={isSubmitting || !formData.displayName.trim() || !formData.loginUrl.trim()}
-              className="flex-1 px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 shadow-lg shadow-indigo-500/20 text-sm font-medium"
+              className="flex-1 px-4 py-2 bg-[#007aff] hover:bg-[#0877df] text-white rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {isSubmitting
                 ? (initialData ? t.updating : t.adding)
