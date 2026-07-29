@@ -1,6 +1,6 @@
 {
   "name": "owa-accounts",
-  "version": "1.0.2",
+  "version": "1.0.10",
   "description": "Multi-account OWA desktop application for macOS",
   "main": "out/main/main.js",
   "author": "OWA Accounts Team",
@@ -56,10 +56,6 @@
       {
         "from": "build/icon.png",
         "to": "icon.png"
-      },
-      {
-        "from": "build/yandex-extension",
-        "to": "yandex-extension"
       }
     ],
     "mac": {

@@ -74,20 +74,26 @@ const AddAccountModal: React.FC<AddAccountModalProps> = ({ onAdd, onUpdate, onCl
     setIsSubmitting(true);
     
     try {
-      const accountData = {
+      const password = formData.password.trim();
+      const accountData: Omit<AccountMeta, 'id' | 'createdAt' | 'password' | 'unreadCount'> = {
         displayName: formData.displayName.trim(),
         loginUrl: formData.loginUrl.trim(),
         username: formData.username.trim() || undefined,
-        password: formData.password.trim() || undefined,
         color: formData.color || undefined,
-        sound: formData.sound,
-        unreadCount: 0
+        sound: formData.sound
       };
       
       if (initialData && onUpdate) {
-        await onUpdate(accountData);
+        await onUpdate({
+          ...accountData,
+          ...(password ? { password } : {})
+        });
       } else if (onAdd) {
-        await onAdd(accountData);
+        await onAdd({
+          ...accountData,
+          password: password || undefined,
+          unreadCount: 0
+        });
       }
     } catch (error) {
       console.error('Failed to add account:', error);

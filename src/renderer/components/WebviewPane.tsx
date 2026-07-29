@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { AccountMeta } from '../../main/types';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { useTheme } from './ThemeProvider';
-import { isYandexUrl, YANDEX_ADBLOCK_CSS } from '../../shared/yandex';
+import { isYandexMailUrl } from '../../shared/yandex';
+import { unwrapOwaRedirUrl, isExternalUrl } from '../../shared/url-utils';
 
 // Cache Dark Reader source code (loaded once from main process)
 let darkReaderSourceCache: string | null = null;
@@ -27,30 +28,41 @@ async function getDarkReaderSource(): Promise<string | null> {
   return darkReaderLoading;
 }
 
+// Dark Mode: inject Dark Reader into webview via executeJavaScript (bypasses CSP)
 const applyDarkThemeToWebview = async (webview: Electron.WebviewTag, dark: boolean, active: boolean) => {
   try {
-    const url = webview.getURL();
-
-    if (isYandexUrl(url)) {
-      await webview.insertCSS(YANDEX_ADBLOCK_CSS).catch((error) => {
-        console.warn('Failed to inject Yandex ad-block stylesheet:', error);
-      });
-      webview.send?.('set-yandex-dark-mode', dark);
+    if (isYandexMailUrl(webview.getURL())) {
+      webview.send('set-yandex-dark-mode', dark);
       return;
     }
 
-    if (!isYandexUrl(url)) {
-      if (dark && active) {
-        const src = await getDarkReaderSource();
-        if (!src) return;
-        await webview.executeJavaScript(src).catch(() => {});
-        await webview.executeJavaScript("if(typeof DarkReader!=='undefined')DarkReader.enable({brightness:100,contrast:90,sepia:10})").catch(() => {});
-      } else {
-        await webview.executeJavaScript("if(typeof DarkReader!=='undefined')DarkReader.disable()").catch(() => {});
+    if (dark && active) {
+      const source = await getDarkReaderSource();
+      if (!source) {
+        console.warn('Dark Reader source not available');
+        return;
       }
+      // Step 1: Inject the library (346KB) - executeJavaScript runs in page context, bypassing CSP
+      await webview.executeJavaScript(source).catch(() => {});
+      // Step 2: Enable Dark Reader
+      await webview.executeJavaScript(`
+        if (typeof DarkReader !== 'undefined') {
+          DarkReader.enable({ brightness: 100, contrast: 90, sepia: 10 });
+          console.log('🌙 Dark Reader enabled via executeJavaScript');
+        } else {
+          console.warn('DarkReader not found after injection');
+        }
+      `).catch(() => {});
+    } else {
+      await webview.executeJavaScript(`
+        if (typeof DarkReader !== 'undefined') {
+          DarkReader.disable();
+          console.log('☀️ Dark Reader disabled');
+        }
+      `).catch(() => {});
     }
   } catch (e) {
-    console.warn('Failed to apply dark theme:', e);
+    console.warn('Failed to apply dark theme to webview:', e);
   }
 };
 
@@ -75,6 +87,20 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
   const partitionName = getPartitionName(account);
   const [preloadPath, setPreloadPath] = useState<string | undefined>(undefined);
   const lastAccountIdRef = React.useRef<string | null>(null);
+
+  const sendCredentialsToWebview = React.useCallback(async (webview: Electron.WebviewTag): Promise<void> => {
+    if (!account.username) return;
+
+    try {
+      const password = await window.electronAPI?.accounts?.getPassword?.(account.id);
+      webview.send('password-fill-enhanced', {
+        username: account.username,
+        ...(password ? { password } : {})
+      });
+    } catch (error) {
+      console.warn(`Failed to sync credentials for ${account.displayName}:`, error);
+    }
+  }, [account.id, account.username, account.displayName]);
 
   useEffect(() => {
     // Resolve absolute preload path once
@@ -113,15 +139,12 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
         webview.send?.('set-active', isActive);
       } catch {}
 
+      // Every navigation creates a fresh guest preload context. Send credentials
+      // on each DOM-ready event so multi-step login pages also receive them.
+      void sendCredentialsToWebview(webview);
+
       // Inject dark theme if active
       applyDarkThemeToWebview(webview, isDark, isActive);
-      // Yandex ad blocking is independent from the selected application theme.
-      if (isYandexUrl(account.loginUrl)) {
-        webview.insertCSS(YANDEX_ADBLOCK_CSS).catch((error) => {
-          console.warn('Failed to inject Yandex ad-block stylesheet on DOM ready:', error);
-        });
-        webview.send?.('set-yandex-dark-mode', isDark);
-      }
             // Execute initialization script to set OWA-specific flags and pass accountId
       webview.executeJavaScript(`
         try {
@@ -170,20 +193,16 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
     const handleDidNavigate = (event: any) => {
       console.log(`Webview navigated to: ${event.url} for account: ${account.displayName}`);
-      if (isYandexUrl(event.url)) {
-        webview.insertCSS(YANDEX_ADBLOCK_CSS).catch((error) => {
-          console.warn('Failed to inject Yandex ad-block stylesheet after navigation:', error);
-        });
-      }
     };
 
     // Fallback: derive unread from window title like "(3) Outlook"
     const handlePageTitleUpdated = (event: any) => {
       try {
         const title: string = event.title || '';
-        const match = title.match(/\((\d+)\)/);
-        const count = match ? parseInt(match[1], 10) : 0;
-        if (!isNaN(count)) {
+        const match = title.match(/\((\d{1,3})\)/);
+        if (match) {
+          const count = parseInt(match[1], 10);
+          if (isNaN(count)) return;
           if (window.parent) {
             window.parent.postMessage({
               type: 'webview-message',
@@ -200,19 +219,36 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
 
     const handleNewWindow = (event: any) => {
       try {
-        // Prevent opening new windows and open links in the same webview
         event.preventDefault();
+        const rawUrl = event.url;
+        if (!rawUrl) return;
 
-        // If it's a CAS link, open it in the current webview
-        if (event.url && (event.url.includes('cas.smartds.ru') || event.url.includes('/cas/'))) {
-          console.log('🔗 CAS link detected, opening in current webview:', event.url);
-          webview.src = event.url;
+        const targetUrl = unwrapOwaRedirUrl(rawUrl);
+        if (isExternalUrl(targetUrl, webview.src, account.loginUrl)) {
+          console.log('🔗 External link detected, opening in default browser:', targetUrl);
+          void window.electronAPI?.app?.openExternal?.(targetUrl);
         } else {
-          // For other links, open in external browser
-          window.electronAPI?.app?.openExternal?.(event.url);
+          console.log('🔗 Internal auth/navigation detected, opening in webview:', targetUrl);
+          webview.src = targetUrl;
         }
       } catch (error) {
         console.error('Error handling new window event:', error);
+      }
+    };
+
+    const handleWillNavigate = (event: any) => {
+      try {
+        const rawUrl = event.url;
+        if (!rawUrl) return;
+
+        const targetUrl = unwrapOwaRedirUrl(rawUrl);
+        if (isExternalUrl(targetUrl, webview.src, account.loginUrl)) {
+          console.log('🔗 In-webview external navigation prevented, opening externally:', targetUrl);
+          event.preventDefault();
+          void window.electronAPI?.app?.openExternal?.(targetUrl);
+        }
+      } catch (error) {
+        console.error('Error handling webview will-navigate event:', error);
       }
     };
 
@@ -248,17 +284,7 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
               }, '*');
             }
           } else if (e.channel === 'get-account-info') {
-            (async () => {
-              try {
-                const password = await window.electronAPI?.accounts?.getPassword?.(account.id);
-                if (password) {
-                  webview.send('password-fill-enhanced', {
-                    username: account.username,
-                    password
-                  });
-                }
-              } catch {}
-            })();
+            void sendCredentialsToWebview(webview);
           }
         } catch (err) {
           console.warn('ipc-message bridge failed:', err);
@@ -278,6 +304,7 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
       webview.addEventListener('did-navigate', handleDidNavigate);
       webview.addEventListener('page-title-updated', handlePageTitleUpdated as any);
       webview.addEventListener('new-window', handleNewWindow);
+      webview.addEventListener('will-navigate', handleWillNavigate as any);
       
       // Add refresh event listener
       window.addEventListener('refresh-webview', handleRefresh as EventListener);
@@ -303,6 +330,7 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
           webview.removeEventListener('did-navigate', handleDidNavigate);
           webview.removeEventListener('page-title-updated', handlePageTitleUpdated as any);
           webview.removeEventListener('new-window', handleNewWindow);
+          webview.removeEventListener('will-navigate', handleWillNavigate as any);
         }
         
         // Remove refresh event listener
@@ -311,18 +339,14 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
         console.error('Failed to remove event listeners:', error);
       }
     };
-  }, [webviewEl, account.id, account.loginUrl, account.username, account.displayName, partitionName, preloadPath, isActive, isDark]);
+  }, [webviewEl, account.id, account.loginUrl, account.username, account.displayName, partitionName, preloadPath, isActive, isDark, sendCredentialsToWebview]);
 
   // Sync dark theme with the webview when theme or active state changes
   useEffect(() => {
     if (webviewEl && isReady) {
       applyDarkThemeToWebview(webviewEl, isDark, isActive);
-      if (isYandexUrl(account.loginUrl)) {
-        webviewEl.insertCSS(YANDEX_ADBLOCK_CSS).catch(() => {});
-        webviewEl.send?.('set-yandex-dark-mode', isDark);
-      }
     }
-  }, [webviewEl, isReady, isDark, isActive, account.loginUrl]);
+  }, [webviewEl, isReady, isDark, isActive]);
 
   // Sync active state with the webview guest
   useEffect(() => {
@@ -339,21 +363,9 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
   // Sync credentials with the webview when they change
   useEffect(() => {
     if (webviewEl && isReady && account.username) {
-      (async () => {
-        try {
-          const password = await window.electronAPI?.accounts?.getPassword?.(account.id);
-          if (password) {
-            webviewEl.send('password-fill-enhanced', {
-              username: account.username,
-              password
-            });
-          }
-        } catch (err) {
-          console.warn('Failed to sync credentials to webview:', err);
-        }
-      })();
+      void sendCredentialsToWebview(webviewEl);
     }
-  }, [webviewEl, isReady, account.username, account.id, account.displayName]);
+  }, [webviewEl, isReady, account.username, sendCredentialsToWebview]);
 
   const handleRetry = async () => {
     try {
@@ -448,6 +460,7 @@ const WebviewPane: React.FC<WebviewPaneProps> = ({ account, isActive }) => {
         preload={preloadPath}
         autosize={false}
         nodeintegration={false}
+        allowpopups={true as any}
         style={isActive ? {} : { position: 'absolute', width: '0px', height: '0px', opacity: 0, pointerEvents: 'none', visibility: 'hidden' }}
         webpreferences="contextIsolation=true,sandbox=true,allowRunningInsecureContent=false,backgroundThrottling=true"
         useragent={account.loginUrl.includes('google') || account.loginUrl.includes('gmail')

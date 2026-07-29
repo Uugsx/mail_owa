@@ -1,15 +1,11 @@
-const YANDEX_HOST_PATTERN = /(^|\.)yandex\.(ru|com|by|kz|uz)$/i;
+const YANDEX_MAIL_HOST_PATTERN = /(^|\.)yandex\.[a-z]{2,3}(\.[a-z]{2})?$/i;
 
 export const YANDEX_ADBLOCK_STYLE_ID = 'owa-yandex-adblock-style';
 export const YANDEX_DARK_STYLE_ID = 'owa-yandex-dark-theme-style';
-export const YANDEX_AD_MARKER_ATTRIBUTE = 'data-owa-yandex-ad';
 
 export const YANDEX_ADBLOCK_CSS = `
-/* Current Yandex Mail layout (2026). */
 [data-testid="page-layout_right-column_container_v1"],
 #js-mail-layout-content-header-v1 > [class$="-portal"],
-[${YANDEX_AD_MARKER_ATTRIBUTE}="true"],
-/* Compatibility with older Yandex Mail layouts. */
 .mail-Layout-Aside,
 .mail-Layout-Aside-content,
 .mail-Layout-RightColumn,
@@ -25,6 +21,7 @@ export const YANDEX_ADBLOCK_CSS = `
 [data-key="right-column"],
 [data-key="view=right-box"],
 [data-key="view=promo"],
+[class*="MobileAppPromo-m__wrapper"],
 iframe[src*="an.yandex.ru"],
 iframe[src*="yabs.yandex"],
 .mail-PromoBlock,
@@ -50,8 +47,23 @@ iframe[src*="yabs.yandex"],
 }
 
 [data-testid="page-layout_body_container"] {
-  grid-template-columns: minmax(0, 1fr) !important;
+  flex: 1 1 0 !important;
+  width: auto !important;
+  min-width: 0 !important;
   padding-right: 0 !important;
+}
+
+[data-testid="page-layout_container"] {
+  width: 100% !important;
+  max-width: none !important;
+}
+
+[data-testid="layout-main"],
+[data-testid="page-layout_main-content_container"] {
+  flex: 1 1 0 !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
 }
 
 .mail-Layout-Main,
@@ -84,14 +96,35 @@ export const YANDEX_DARK_THEME_CSS = `
   --liza-theme-direct-line-bg: rgb(30, 30, 33) !important;
 }
 
+html,
+body,
+.mail-Page,
+.mail-Layout,
+.mail-Layout-Content,
+.mail-NestedLayout-Content,
+html[data-owa-yandex-theme="dark"] [data-testid="page-layout_main-content_container"],
+html[data-owa-yandex-theme="dark"] [data-testid="main-content_content-area_container"],
+html[data-owa-yandex-theme="dark"] [data-testid="main-content_first-pane_container"],
+html[data-owa-yandex-theme="dark"] [data-testid="message-viewer_container"],
+html[data-owa-yandex-theme="dark"] .react-message-wrapper {
+  background-color: rgb(30, 30, 33) !important;
+}
+
 .mail-Layout-Content {
   --bg-color: 30, 30, 33 !important;
 }
+
+html[data-owa-yandex-theme="dark"] [data-testid="page-layout_main-content_container"],
+html[data-owa-yandex-theme="dark"] [data-testid="main-content_content-area_container"],
+html[data-owa-yandex-theme="dark"] [data-testid="message-viewer_container"],
+html[data-owa-yandex-theme="dark"] .react-message-wrapper {
+  color: rgba(247, 247, 255, 0.92) !important;
+}
 `;
 
-export function isYandexUrl(value: string): boolean {
+export function isYandexMailUrl(value: string): boolean {
   try {
-    return YANDEX_HOST_PATTERN.test(new URL(value).hostname);
+    return YANDEX_MAIL_HOST_PATTERN.test(new URL(value).hostname);
   } catch {
     return false;
   }

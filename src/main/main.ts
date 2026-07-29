@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, shell, Menu, Tray, nativeImage, Notificati
 import { join } from 'path';
 import { accountStore } from './store';
 import { AccountMeta, CustomNotificationOptions } from './types';
+import { unwrapOwaRedirUrl, isExternalUrl } from '../shared/url-utils';
 
 // Set application name for macOS menu bar and system notifications
 app.name = 'OWA Accounts';
@@ -31,7 +32,7 @@ function saveAllSessions(): Promise<void> {
       return new Promise<void>((resolveSave) => {
         try {
           const partitionName = `persist:owa-${account.id}`;
-          
+
           const ses = session.fromPartition(partitionName);
           
           // Force flush cookies and session data
@@ -118,39 +119,29 @@ function initializeSessions(): Promise<void> {
             ses.setUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36');
           }
 
-          // Yandex extension is a lightweight ad-block fallback; the webview preload
-          // owns theme synchronization and the primary DOM-level filtering.
-          if (domain.includes('yandex')) {
-            const extPath = app.isPackaged
-              ? join(process.resourcesPath, 'yandex-extension')
-              : join(app.getAppPath(), 'build/yandex-extension');
-            ses.loadExtension(extPath)
-              .then(() => {
-                console.log(`🧩 Yandex Optimizer extension loaded for ${account.displayName}`);
-              })
-              .catch((error: unknown) => {
-                const message = error instanceof Error ? error.message : String(error);
-                console.warn(`Failed to load Yandex extension for ${account.displayName}:`, message);
-              });
-          }
-
-          // ── Network ad/tracker blocking ──
+          // Block ad and tracking network requests to save RAM and CPU
+          const adPatterns = [
+            'an.yandex.ru',
+            'yandex.ru/ads',
+            'direct.yandex',
+            'pagead2.googlesyndication.com',
+            'googleads.g.doubleclick.net',
+            'pubads.g.doubleclick.net',
+            'adservice.google',
+            'mail.ru/ads',
+            'mc.yandex.ru',
+            'google-analytics.com'
+          ];
           ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
-            const blocked = [
-              'an.yandex.ru','yandex.ru/ads','direct.yandex','yabs.yandex.ru',
-              'awaps.yandex.ru','yandex.ru/chat','yandex.ru/clck','clck.yandex.ru',
-              'mc.yandex.ru','bs.yandex.ru','share.yandex.ru','csp.yandex.net',
-              'surveys.yandex.ru','static-mon.yandex.net',
-              'user-id-frontend.s3.yandex.net','avatars.mds.yandex.net/get-direct',
-              'avatars.mds.yandex.net/get-adfox','yandex.ru/internet/',
-              'yastatic.net/ads/','yastatic.net/s3/ads/',
-              'pagead2.googlesyndication.com','googleads.g.doubleclick.net',
-              'pubads.g.doubleclick.net','adservice.google',
-              'google-analytics.com','googletagmanager.com',
-              'mail.ru/ads','rs.mail.ru','top-fwz1.mail.ru',
-            ];
-            callback({ cancel: blocked.some(p => details.url.includes(p)) });
+            const shouldBlock = adPatterns.some(pattern => details.url.includes(pattern));
+            if (shouldBlock) {
+              callback({ cancel: true });
+            } else {
+              callback({});
+            }
           });
+
+          // Set additional browser-like headers
           ses.webRequest.onBeforeSendHeaders((details, callback) => {
             const isPublicMail = 
               domain.includes('google.com') || 
@@ -250,7 +241,7 @@ function initializeSessions(): Promise<void> {
                 c.name.toLowerCase().includes('login')
               );
               
-              console.log(`🔍 All cookies for ${account.displayName}:`, cookies.map(c => `${c.name}=${c.value?.substring(0, 20)}...`));
+              console.log(`🔍 Found ${cookies.length} cookies for ${account.displayName}`);
 
               // Clean up any stale persisted session cookies that might cause redirect loops
               cookies.forEach(cookie => {
@@ -271,10 +262,7 @@ function initializeSessions(): Promise<void> {
               });
               
               if (authCookies.length > 0) {
-                console.log(`🍪 Found ${authCookies.length} existing auth cookies for ${account.displayName}:`);
-                authCookies.forEach(cookie => {
-                  console.log(`  - ${cookie.name}: ${cookie.value?.substring(0, 30)}... (expires: ${cookie.expirationDate ? new Date(cookie.expirationDate * 1000).toISOString() : 'never'})`);
-                });
+                console.log(`🍪 Found ${authCookies.length} existing auth cookies for ${account.displayName}`);
                 
                 // Set OWA-specific localStorage flags to maintain persistent login
                 setTimeout(() => {
@@ -371,6 +359,65 @@ async function createWindow(): Promise<void> {
     webPreferences.sandbox = true;
     webPreferences.allowRunningInsecureContent = false;
     webPreferences.preload = join(__dirname, '../preload/webview-preload.js');
+  });
+
+  mainWindow.webContents.on('did-attach-webview', (_event, webviewWebContents) => {
+    const getAccountLoginUrl = () => {
+      try {
+        const currentUrl = webviewWebContents.getURL();
+        const accounts = accountStore.getAccounts();
+        if (currentUrl && currentUrl !== 'about:blank') {
+          const matching = accounts.find(acc => {
+            try {
+              return currentUrl.toLowerCase().includes(new URL(acc.loginUrl).hostname.toLowerCase());
+            } catch { return false; }
+          });
+          if (matching) return matching.loginUrl;
+        }
+      } catch {}
+      return undefined;
+    };
+
+    webviewWebContents.setWindowOpenHandler(({ url }) => {
+      try {
+        const targetUrl = unwrapOwaRedirUrl(url);
+        const currentUrl = webviewWebContents.getURL();
+        if (isExternalUrl(targetUrl, currentUrl, getAccountLoginUrl())) {
+          void shell.openExternal(targetUrl);
+          return { action: 'deny' };
+        }
+      } catch (e) {
+        console.error('Error handling webview window open:', e);
+      }
+      return { action: 'deny' };
+    });
+
+    webviewWebContents.on('will-navigate', (event, url) => {
+      try {
+        const targetUrl = unwrapOwaRedirUrl(url);
+        const currentUrl = webviewWebContents.getURL();
+        if (isExternalUrl(targetUrl, currentUrl, getAccountLoginUrl())) {
+          event.preventDefault();
+          void shell.openExternal(targetUrl);
+        }
+      } catch (e) {
+        console.error('Error handling webview will-navigate:', e);
+      }
+    });
+
+    webviewWebContents.on('will-frame-navigate', (event) => {
+      if (event.isMainFrame) return;
+      try {
+        const targetUrl = unwrapOwaRedirUrl(event.url);
+        const currentUrl = webviewWebContents.getURL();
+        if (isExternalUrl(targetUrl, currentUrl, getAccountLoginUrl())) {
+          event.preventDefault();
+          void shell.openExternal(targetUrl);
+        }
+      } catch (e) {
+        console.error('Error handling webview will-frame-navigate:', e);
+      }
+    });
   });
 
   // Dynamically set macOS Dock icon to display the correct app logo
@@ -571,11 +618,16 @@ ipcMain.handle('accounts:add', (_, account: AccountMeta) => {
 });
 
 ipcMain.handle('accounts:update', (_, accountId: string, updates: Partial<AccountMeta>) => {
-  if (updates.loginUrl) {
-    const parsedUrl = new URL(updates.loginUrl);
+  const sanitizedUpdates = { ...updates };
+  if (!sanitizedUpdates.password) {
+    delete sanitizedUpdates.password;
+  }
+
+  if (sanitizedUpdates.loginUrl) {
+    const parsedUrl = new URL(sanitizedUpdates.loginUrl);
     if (parsedUrl.protocol !== 'https:') throw new Error('Login URL must use HTTPS');
   }
-  const updatedAccount = accountStore.updateAccount(accountId, updates);
+  const updatedAccount = accountStore.updateAccount(accountId, sanitizedUpdates);
   if (updatedAccount) {
     console.log(`✅ Account ${accountId} updated successfully`);
   } else {
@@ -673,12 +725,18 @@ ipcMain.handle('app:play-system-sound', (_, soundName: string) => {
   }
 });
 
-ipcMain.handle('app:open-external', (_, url: string) => {
-  const parsedUrl = new URL(url);
-  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'mailto:') {
-    throw new Error('Only HTTPS and mailto links can be opened externally');
+ipcMain.handle('app:open-external', (_, rawUrl: string) => {
+  try {
+    const targetUrl = unwrapOwaRedirUrl(rawUrl);
+    const parsedUrl = new URL(targetUrl);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'mailto:') {
+      throw new Error('Only HTTP, HTTPS and mailto links can be opened externally');
+    }
+    return shell.openExternal(targetUrl);
+  } catch (e) {
+    console.error('Failed to open external URL:', e);
+    throw e;
   }
-  return shell.openExternal(parsedUrl.toString());
 });
 
 // Provide absolute path to the webview preload script (works in dev and prod)
@@ -933,5 +991,17 @@ ipcMain.on('webview:title-changed', (event, accountId: string, title: string) =>
 ipcMain.on('webview:notification', (event, accountId: string, notification: CustomNotificationOptions) => {
   if (mainWindow) {
     mainWindow.webContents.send('webview:notification', accountId, notification);
+  }
+});
+
+ipcMain.on('webview:open-external', (_, rawUrl: string) => {
+  try {
+    const targetUrl = unwrapOwaRedirUrl(rawUrl);
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      void shell.openExternal(targetUrl);
+    }
+  } catch (e) {
+    console.error('Failed to open external URL from webview:', e);
   }
 });

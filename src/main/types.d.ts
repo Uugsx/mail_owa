@@ -43,6 +43,7 @@ export interface IpcChannels {
   'webview:unread-count': (accountId: string, count: number) => void;
   'webview:title-changed': (accountId: string, title: string) => void;
   'webview:notification': (accountId: string, notification: CustomNotificationOptions) => void;
+  'webview:open-external': (url: string) => void;
   
   // App state
   'app:get-state': () => AppState;
